@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixes
+
+- The `fse_ncount` codec reads count headers exactly as the reference's
+  `FSE_readNCount` does near the end of the buffer: its 4-byte window stops
+  at the last word and the bit offset wraps, so a header that runs off its
+  end re-reads bits of that word instead of failing. Such headers decoded in
+  C but were rejected here as `CodecStream`. ClusterFuzzLite found it
+  (`decompress`, run 46262875131). `openzl-ffi` gains
+  `entropy::fse_read_ncount` (`shim/entropy.c`) for the differential test.
+
 ## [v0.2.8](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.8) - 2026-11-26
 
 ### Changes

@@ -17,6 +17,7 @@ pub mod enc_numeric;
 pub mod enc_structure;
 pub mod enc_transformer;
 pub mod enc_zstd;
+pub mod entropy;
 pub mod frame_info;
 pub mod graph;
 pub mod lz;

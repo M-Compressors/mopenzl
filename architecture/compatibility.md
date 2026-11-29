@@ -32,6 +32,7 @@ graph TD
         LIB["lib.rs + sys: compress, decompress, compress_bound, xxh3_64, frame_info"]
         GR["graph: arbitrary graphs by ID, typed and multiple inputs and outputs"]
         NUM["numeric, structure, lz: node and parameter IDs, frames the generic builder cannot express"]
+        EP["entropy: FSE_readNCount count-header reader"]
         EB["enc_backends: LZ4 block compressors, ZS_bitpackEncode kernel"]
         ED["enc_dict: SHA-256, dictionary and bundle packers, trained dictionaries, fat-bundle loader"]
         EM["enc_ml: A1CBOR, features, GBT, clustering and MParam graph builder"]
@@ -42,12 +43,13 @@ graph TD
     end
     subgraph shim ["openzl-ffi/shim (C)"]
         S1["shim.c"]
-        S2["graph.c, numeric.c, structure.c, lz.c"]
+        S2["graph.c, numeric.c, structure.c, lz.c, entropy.c"]
         S3["enc_backends.c, enc_dict.c, enc_ml.c, enc_numeric.c, enc_structure.c, enc_transformer.c, enc_zstd.c"]
     end
     LIB --> S1
     GR --> S2
     NUM --> S2
+    EP --> S2
     EB --> S3
     ED --> S3
     EM --> S3
@@ -105,7 +107,10 @@ Rules the tests follow: comparisons are strict (the "skip when a node is not
 ported" probes of the early packages are gone); frames are compared before timing
 in benchmarks ([comparison](benchmark-comparison.md)); decoder-only unit tests do
 not depend on the Rust encoder. Unit tests in `shared::xxh3` compare every
-length from 0 to 2 100 and several block boundaries with the C hash.
+length from 0 to 2 100 and several block boundaries with the C hash. Unit
+tests of the decoder's `fse::read_ncount` compare it with `FSE_readNCount`
+(`entropy::fse_read_ncount`) on random and near-valid count headers of every
+length up to 24 bytes and a few long ones.
 
 ## Known gaps
 

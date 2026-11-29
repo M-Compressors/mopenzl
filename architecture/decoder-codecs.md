@@ -285,6 +285,28 @@ All entropy codecs use OpenZL's own FSE and Huffman fork; nothing is shared with
 **fse_ncount**
 - A 4-bit `log - 5`, then variable-width counts, with 2-bit zero-repeat codes.
 - It must consume the whole stream.
+- The reader is a line-for-line port of `FSE_readNCount_body`, end-of-buffer
+  behaviour included. A header shorter than 8 bytes is parsed from a
+  zero-padded 8-byte copy and rejected only if the parse ends past its real
+  length. The 4-byte read window never starts past `len - 4`; once pinned
+  there, the bit offset folds back into 0..32 (`bitCount &= 31`). So a
+  header that runs off its end re-reads bits of its last word, and the parse
+  is accepted when the counts add up and the final offset is at most 32.
+
+```mermaid
+flowchart TD
+    A[header] --> B{len < 8?}
+    B -- yes --> C[zero-pad to 8 bytes] --> D
+    B -- no --> D[read log, counts and zero runs]
+    D --> E{"ip + bitCount/8 within len - 4?"}
+    E -- yes --> F[advance ip, bitCount &= 7] --> D
+    E -- no --> G["pin ip = len - 4, bitCount &= 31"] --> D
+    D -- "remaining <= 1 or 256 symbols" --> H{"remaining == 1, symbols <= 256, bitCount <= 32?"}
+    H -- no --> X[corrupt]
+    H -- yes --> I{"padded and used > len?"}
+    I -- yes --> X
+    I -- no --> OK[counts, used bytes]
+```
 
 **Huffman v2**
 - The header is `[x4 flag][size]`.

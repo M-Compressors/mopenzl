@@ -348,59 +348,120 @@ fn fast_quads<const STATES: usize>(
 /// bits, then one variable-width count per symbol, where a zero count is
 /// followed by a run length of the zero symbols after it.
 ///
+/// The reference reads a header shorter than 8 bytes from a zero-padded
+/// 8-byte copy and rejects it only if the parse ends past the real length.
+///
 /// # Errors
 ///
 /// A corrupted stream for a log above 15, counts that do not add up to the
 /// table, more than 256 symbols, or a header longer than `src`.
 pub(super) fn read_ncount(src: &[u8]) -> Result<(Vec<i16>, usize), DecodeError> {
-    let bit_len = src.len() * 8;
-    let peek = |position: usize, n: u32| -> u32 {
-        let mut chunk = [0u8; 4];
-        let tail = src.get(position >> 3..).unwrap_or_default();
-        chunk[..tail.len().min(4)].copy_from_slice(&tail[..tail.len().min(4)]);
-        (u32::from_le_bytes(chunk) >> (position & 7)) & ((1u32 << n) - 1)
-    };
-    let log = peek(0, 4) + MIN_LOG;
+    if src.len() >= 8 {
+        return read_ncount_body(src);
+    }
+    let mut padded = [0u8; 8];
+    padded[..src.len()].copy_from_slice(src);
+    let (counts, used) = read_ncount_body(&padded)?;
+    if used > src.len() {
+        return Err(corrupt());
+    }
+    Ok((counts, used))
+}
+
+/// The four bytes at `at` as a little-endian word; bytes past the end of
+/// `src` read as zero (the caller keeps `at + 4 <= src.len()`).
+fn read_le32(src: &[u8], at: usize) -> u32 {
+    let mut word = [0u8; 4];
+    if let Some(bytes) = src.get(at..).and_then(|tail| tail.first_chunk::<4>()) {
+        word = *bytes;
+    }
+    u32::from_le_bytes(word)
+}
+
+/// `FSE_readNCount_body` for a header of at least 8 bytes.
+///
+/// A line-for-line port of the reference's state machine, end-of-buffer
+/// handling included: the reader keeps a 4-byte window that never starts
+/// past `src.len() - 4`, and once pinned there it folds the bit offset
+/// back into 0..32 (`bitCount &= 31`). A header that runs off its end
+/// therefore re-reads bits of its last word rather than failing, and the
+/// reference accepts what that yields; so must this decoder.
+fn read_ncount_body(src: &[u8]) -> Result<(Vec<i16>, usize), DecodeError> {
+    let end = src.len();
+    debug_assert!(end >= 8);
+    // `ip` never exceeds `end - 4`: it advances only while it stays within
+    // that bound, and is pinned to it otherwise.
+    let last_word = end - 4;
+    let fast_limit = end - 7;
+    let mut ip = 0usize;
+    let mut bit_stream = read_le32(src, ip);
+    let log = (bit_stream & 0xf) + MIN_LOG;
     if log > ABSOLUTE_MAX_LOG {
         return Err(corrupt());
     }
-    let mut position = 4usize;
+    bit_stream >>= 4;
+    let mut bit_count = 4u32;
     let mut remaining = (1i32 << log) + 1;
     let mut threshold = 1i32 << log;
     let mut width = log + 1;
     let mut counts = Vec::new();
+    let mut symbols = 0usize;
     let mut after_zero = false;
+    // Moves the window to the bits not yet consumed.
+    let advance = |ip: &mut usize, bit_count: &mut u32| {
+        let step = (*bit_count >> 3) as usize;
+        if *ip <= fast_limit || *ip + step <= last_word {
+            *ip += step;
+            *bit_count &= 7;
+        } else {
+            *bit_count = bit_count.wrapping_sub(8 * (last_word - *ip) as u32) & 31;
+            *ip = last_word;
+        }
+    };
     loop {
         if after_zero {
             // Runs of zero counts: 2-bit codes, 3 meaning "three more".
-            loop {
-                let code = peek(position, 2) as usize;
-                position += 2;
-                counts.resize(counts.len() + code, 0);
-                if code != 3 {
-                    break;
+            let mut repeats = (!bit_stream | 0x8000_0000).trailing_zeros() >> 1;
+            while repeats >= 12 {
+                symbols += 3 * 12;
+                if ip <= fast_limit {
+                    ip += 3;
+                } else {
+                    bit_count = (bit_count + 8 * (ip - fast_limit) as u32) & 31;
+                    ip = last_word;
                 }
+                bit_stream = read_le32(src, ip) >> bit_count;
+                repeats = (!bit_stream | 0x8000_0000).trailing_zeros() >> 1;
             }
-            if counts.len() >= MAX_SYMBOLS {
-                return Err(corrupt());
+            symbols += 3 * repeats as usize;
+            bit_stream >>= 2 * repeats;
+            bit_count += 2 * repeats;
+            symbols += (bit_stream & 3) as usize;
+            bit_count += 2;
+            if symbols >= MAX_SYMBOLS {
+                break;
             }
+            advance(&mut ip, &mut bit_count);
+            bit_stream = read_le32(src, ip) >> bit_count;
         }
         let max = (2 * threshold - 1) - remaining;
-        let low = peek(position, width) as i32;
+        let low = bit_stream as i32;
         let mut count;
         if (low & (threshold - 1)) < max {
             count = low & (threshold - 1);
-            position += width as usize - 1;
+            bit_count += width - 1;
         } else {
             count = low & (2 * threshold - 1);
             if count >= threshold {
                 count -= max;
             }
-            position += width as usize;
+            bit_count += width;
         }
         count -= 1;
         remaining -= count.abs();
+        counts.resize(symbols, 0);
         counts.push(count as i16);
+        symbols += 1;
         after_zero = count == 0;
         if remaining < threshold {
             if remaining <= 1 {
@@ -409,14 +470,16 @@ pub(super) fn read_ncount(src: &[u8]) -> Result<(Vec<i16>, usize), DecodeError> 
             width = high_bit(remaining as u32) + 1;
             threshold = 1 << (width - 1);
         }
-        if counts.len() >= MAX_SYMBOLS {
+        if symbols >= MAX_SYMBOLS {
             break;
         }
+        advance(&mut ip, &mut bit_count);
+        bit_stream = read_le32(src, ip) >> bit_count;
     }
-    if remaining != 1 || counts.len() > MAX_SYMBOLS || position > bit_len {
+    if remaining != 1 || symbols > MAX_SYMBOLS || bit_count > 32 {
         return Err(corrupt());
     }
-    Ok((counts, position.div_ceil(8)))
+    Ok((counts, ip + (bit_count as usize).div_ceil(8)))
 }
 
 #[cfg(test)]
@@ -494,6 +557,78 @@ mod tests {
             read_ncount(&[0x10, 0xa3, 0x0f]),
             Ok((vec![16, 0, 0, 16], 3))
         );
+    }
+
+    #[test]
+    fn count_headers_that_run_off_their_end_reread_their_last_word() {
+        // ClusterFuzzLite (`decompress`, run 46262875131): the reader of this
+        // 7-byte header pins its window at the last word and folds its bit
+        // offset back, so it re-reads bits and ends within the 7 bytes. The
+        // reference accepts it; a linear bit reader runs past the end.
+        let header = [0xf9, 0x90, 0xc2, 0x00, 0xcc, 0x1b, 0x2b];
+        let mut expected = vec![
+            10510, 47, 3887, 1272, -1, -1, 282, 20, -1, 338, 5, 5, 4, -1, -1, -1, 3,
+        ];
+        expected.resize(29, 0);
+        expected.extend_from_slice(&[3, 1, -1]);
+        assert_eq!(read_ncount(&header), Ok((expected.clone(), 7)));
+        // The same parse from a header of 8 bytes or more takes the reader
+        // without the padded copy.
+        let mut long = header.to_vec();
+        long.push(0);
+        assert_eq!(read_ncount(&long), Ok((expected, 7)));
+    }
+
+    /// Headers of every length up to 24 bytes and a few long ones, random
+    /// and near-valid, so that both readers reach the pinned window, its
+    /// zero runs and its errors.
+    #[cfg(not(miri))]
+    fn ncount_headers() -> Vec<Vec<u8>> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut headers = Vec::new();
+        for len in (0..=24).chain([31, 64, 200]) {
+            for _ in 0..2000 {
+                let mut header: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+                match next() % 5 {
+                    // Small table logs end sooner, inside short headers.
+                    0 if len > 0 => header[0] &= 0xf0,
+                    // Dense zero-count codes.
+                    1 => header.iter_mut().skip(1).for_each(|byte| *byte |= 0xcc),
+                    // Runs of twelve and more "three more zeros" codes, from
+                    // a random byte to the end, which pin the window inside
+                    // the run loop.
+                    2 if len > 1 => {
+                        let start = 1 + next() as usize % (len - 1);
+                        header[start..].fill(0xff);
+                    }
+                    _ => {}
+                }
+                headers.push(header);
+            }
+        }
+        headers
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn count_headers_parse_as_the_reference_does() {
+        let mut accepted = 0;
+        for header in ncount_headers() {
+            let ours = read_ncount(&header).ok();
+            assert_eq!(
+                ours,
+                openzl_ffi::entropy::fse_read_ncount(&header),
+                "{header:02x?}"
+            );
+            accepted += usize::from(ours.is_some());
+        }
+        assert!(accepted > 100, "only {accepted} headers parsed");
     }
 
     #[test]
