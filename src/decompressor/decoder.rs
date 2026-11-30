@@ -365,12 +365,56 @@ impl Decompressor {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn decompress_typed(&mut self, src: &[u8]) -> Result<Vec<TypedOutput>, DecodeError> {
+        let mut outputs = Vec::new();
+        self.decompress_typed_into(src, &mut outputs)?;
+        Ok(outputs)
+    }
+
+    /// [`Self::decompress_typed`] into `outputs`, reusing their buffers.
+    ///
+    /// `outputs` may hold the outputs of an earlier call: they are emptied
+    /// and refilled rather than allocated afresh, and `outputs` is resized to
+    /// the frame's outputs (extra entries are dropped). As in
+    /// [`Self::decompress_typed`], an output takes the decoder's buffer of its
+    /// stream without a copy; here the decoder gets the output's former
+    /// buffer in exchange, so with frames of a steady shape the same buffers
+    /// alternate between the caller and the decoder and no call allocates
+    /// them afresh (as far as the [`RetentionPolicy`] lets the decoder keep
+    /// its buffers). This matters where the allocator returns large freed
+    /// blocks to the system and each fresh one is faulted in again. The
+    /// decoded outputs equal those of [`Self::decompress_typed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decompress_typed`]. On failure `outputs` holds unspecified
+    /// contents.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mopenzl::{Compressor, Decompressor};
+    ///
+    /// let mut compressor = Compressor::default();
+    /// let mut decoder = Decompressor::default();
+    /// let mut outputs = Vec::new();
+    /// for payload in [&b"first frame"[..], b"second frame"] {
+    ///     let frame = compressor.compress(payload)?;
+    ///     decoder.decompress_typed_into(&frame, &mut outputs)?;
+    ///     assert_eq!(outputs[0].content(), payload);
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn decompress_typed_into(
+        &mut self,
+        src: &[u8],
+        outputs: &mut Vec<TypedOutput>,
+    ) -> Result<(), DecodeError> {
         let result = self
             .engine
-            .decode_typed(&self.config, src)
-            .and_then(|(outputs, consumed)| {
+            .decode_typed(&self.config, src, outputs)
+            .and_then(|consumed| {
                 if consumed == src.len() {
-                    Ok(outputs)
+                    Ok(())
                 } else {
                     Err(DecodeError::TrailingData {
                         offset: consumed as u64,

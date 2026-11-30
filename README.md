@@ -177,7 +177,7 @@ how your application already moves bytes.
 | --- | --- | --- | --- |
 | Return a new `Vec<u8>` | `Compressor::compress` | `Decompressor::decompress` | [Getting started][start] |
 | Append to a Vec, write into a slice or uninitialized memory | `compress_into`, `compress_to_slice`, `compress_to_uninit` | `decompress_into`, `decompress_to_slice`, `decompress_to_uninit` | [Buffers and memory reuse][memory] |
-| Typed and multiple inputs / outputs | `compress_inputs`, `compress_inputs_into` | `decompress_typed` → `Vec<TypedOutput>` | [Structured data][structured] |
+| Typed and multiple inputs / outputs | `compress_inputs`, `compress_inputs_into` | `decompress_typed` → `Vec<TypedOutput>`, `decompress_typed_into` | [Structured data][structured] |
 | Choose the graph / codec nodes | `Compressor::builder(..).with_graph(..)` | — (the frame carries its own) | [Graphs][graphs] |
 | Pull through `std::io::Read` | `Compressor::reader` | `Decompressor::reader` | [Read / Write I/O][io] |
 | Push through `std::io::Write` | `Compressor::writer` | `Decompressor::writer` | [Read / Write I/O][io] |
