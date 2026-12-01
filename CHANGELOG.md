@@ -4,6 +4,10 @@
 
 ### Changes
 
+- `hotpath` 0.33.1 for the profiling features, the Criterion benches and
+  `benchmarks/comparison` (which was still on 0.31 and so locked a second
+  `hotpath` beside the library's). 0.33.1 is the floor: `hotpath-macros`
+  0.33.1 calls a builder method that `hotpath` 0.33.0 lacks.
 - The fuzz targets build with `afl` 0.19 and CI installs `cargo-afl` 0.19.0
   (AFL++ 5.03c). Dependabot now leaves `afl`'s minor updates in
   `/fuzz/libfuzzer` to the same by-hand bump as `/fuzz/afl`.
