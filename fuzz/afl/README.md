@@ -29,7 +29,7 @@ submodules. From the repository root:
 
 ```sh
 git submodule update --init openzl-ffi/vendor/openzl openzl-ffi/vendor/zstd openzl-ffi/vendor/lz4
-cargo install cargo-afl --version 0.18.2 --locked
+cargo install cargo-afl --version 0.19.0 --locked
 cargo afl config --build --force
 cd fuzz/afl && cargo afl build --release
 ```
