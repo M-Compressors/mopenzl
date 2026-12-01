@@ -79,7 +79,7 @@ version = "0.8"
 
 # Criterion adapter for the hotpath CI reports.
 [dev-dependencies.hotpath]
-version = "0.32.0"
+version = "0.33.0"
 features = ["criterion-0-8"]
 
 [dev-dependencies.openzl-ffi]

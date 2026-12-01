@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changes
+
+- `hotpath` 0.33 for the profiling features, the Criterion benches and
+  `benchmarks/comparison` (which was still on 0.31 and so locked a second
+  `hotpath` beside the library's).
+
 ### Fixes
 
 - The `fse_ncount` codec reads count headers exactly as the reference's
