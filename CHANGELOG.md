@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changes
+
+- The fuzz targets build with `afl` 0.19 and CI installs `cargo-afl` 0.19.0
+  (AFL++ 5.03c). Dependabot now leaves `afl`'s minor updates in
+  `/fuzz/libfuzzer` to the same by-hand bump as `/fuzz/afl`.
+
 ### Fixes
 
 - The `fse_ncount` codec reads count headers exactly as the reference's

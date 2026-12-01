@@ -22,7 +22,7 @@ updates:
     open-pull-requests-limit: 5
     ignore:
       # `afl` must stay on the release line of the `cargo-afl` that CI installs
-      # (`--version 0.18.2`); bump both together by hand.
+      # (`--version 0.19.0`); bump both together by hand.
       - dependency-name: afl
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
@@ -34,6 +34,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # `afl` comes in through `mopenzl-afl`, whose `afl` requirement is
+      # bumped by hand with the `cargo-afl` CI installs (see `/fuzz/afl`).
+      - dependency-name: afl
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       libfuzzer-minor-and-patch:
         update-types: [minor, patch]
