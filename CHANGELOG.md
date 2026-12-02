@@ -11,6 +11,10 @@
 - The fuzz targets build with `afl` 0.19 and CI installs `cargo-afl` 0.19.0
   (AFL++ 5.03c). Dependabot now leaves `afl`'s minor updates in
   `/fuzz/libfuzzer` to the same by-hand bump as `/fuzz/afl`.
+- `Cargo.lock` takes `cookie` 0.18.3 (GHSA-8wcq-xq25-7fhm, private cookie
+  nonces repeating after `fork`). It arrives only through `hotpath`'s
+  `ureq` cookie store, which uses no private cookies, so the library was
+  not exposed; the bump clears the Dependabot alert.
 
 ### Fixes
 
