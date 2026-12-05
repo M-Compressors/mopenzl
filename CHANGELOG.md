@@ -15,7 +15,10 @@
   glibc's default recycling it is level with `decompress_typed` on 27 MiB
   (8.27 ms against 8.37 ms) and 2-8% slower on 4.5 MiB, where the
   alternating buffer is less cache-hot than the block glibc just freed.
-  `decompress_typed` is unchanged.
+  `decompress_typed` is unchanged. The decoder keeps the outputs' former
+  buffers between calls, so the caller and the decoder together hold about
+  twice the outputs' size, and under `RetentionPolicy::Bounded` the spares
+  count toward the bound.
 - `hotpath` 0.33.1 for the profiling features, the Criterion benches and
   `benchmarks/comparison` (which was still on 0.31 and so locked a second
   `hotpath` beside the library's). 0.33.1 is the floor: `hotpath-macros`

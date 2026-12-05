@@ -66,6 +66,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "decompress_typed_into"
+path = "fuzz_targets/decompress_typed_into.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "typed_roundtrip"
 path = "fuzz_targets/typed_roundtrip.rs"
 test = false

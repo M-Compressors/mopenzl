@@ -379,10 +379,21 @@ impl Decompressor {
     /// stream without a copy; here the decoder gets the output's former
     /// buffer in exchange, so with frames of a steady shape the same buffers
     /// alternate between the caller and the decoder and no call allocates
-    /// them afresh (as far as the [`RetentionPolicy`] lets the decoder keep
-    /// its buffers). This matters where the allocator returns large freed
+    /// them afresh. This matters where the allocator returns large freed
     /// blocks to the system and each fresh one is faulted in again. The
     /// decoded outputs equal those of [`Self::decompress_typed`].
+    ///
+    /// # Memory
+    ///
+    /// The decoder keeps the outputs' former buffers between calls, so the
+    /// memory held by the caller and the decoder together is about twice the
+    /// size of the outputs (in a multi-chunk frame a kept buffer has the size
+    /// of the whole output, not of a chunk). The kept buffers count toward
+    /// [`RetentionPolicy::Bounded`]: once the decoder's retained bytes exceed
+    /// the bound, it releases all of its state, the kept buffers included,
+    /// and the next call allocates afresh, so with a bound below about the
+    /// outputs' size this call gains nothing over
+    /// [`Self::decompress_typed`].
     ///
     /// # Errors
     ///

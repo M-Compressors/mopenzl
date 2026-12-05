@@ -1,5 +1,9 @@
 //! `Decompressor::decompress_typed_into`: outputs refilled across frames.
-#![cfg(all(feature = "compression", feature = "decompression"))]
+#![cfg(all(
+    feature = "compression",
+    feature = "decompression",
+    feature = "all-codecs"
+))]
 
 use mopenzl::input::{Input, Numbers};
 use mopenzl::{

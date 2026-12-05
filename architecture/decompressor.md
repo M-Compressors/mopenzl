@@ -375,6 +375,15 @@ store lacks), `UnexpectedEndOfInput`,
   does not decode into arbitrary caller memory as `ZL_TypedBuffer_createWrap*`
   does. Later chunks of a multi-chunk output still append (and may grow the
   output) as in `decompress_typed`.
+- With `decompress_typed_into` the decoder keeps one output-sized spare
+  buffer per adopted stream between calls (in a multi-chunk frame the size of
+  the whole output, not of a chunk), so caller and decoder together hold about
+  twice the outputs. The spares count toward `Engine::retained_bytes`: under
+  `RetentionPolicy::Bounded` they make exceeding the bound likelier, and
+  `trim` then releases everything (layout, state and every buffer), not only
+  the spares, so a tight bound can leave such a caller worse off than with
+  `decompress_typed`. Excluding the spares from the bound, or dropping only
+  them, is not implemented.
 - Slice and uninit destinations decode Zstandard through
   `mzstd::decompress_to_slice`, which trails the C library by about 15% on
   records-like data, while `Vec` destinations (`mzstd::decompress_into`) are

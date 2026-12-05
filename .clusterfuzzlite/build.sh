@@ -92,6 +92,7 @@ seeds_for() {
         roundtrip|parallel|framed_roundtrip) echo fuzz/afl/seeds/params ;;
         stream_compress) echo fuzz/afl/seeds/stream ;;
         decompress_typed) echo fuzz/afl/seeds/typed_frames fuzz/afl/seeds/codec_frames ;;
+        decompress_typed_into) echo fuzz/afl/seeds/typed_into ;;
         typed_roundtrip) echo fuzz/afl/seeds/typed_params ;;
         graph_configs) echo fuzz/afl/seeds/configs ;;
         node_roundtrip) echo fuzz/afl/seeds/node_params ;;

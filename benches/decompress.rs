@@ -121,6 +121,11 @@ fn series_frame(rows: u32) -> Vec<u8> {
 /// `decompress_typed_into` (outputs refilled across iterations) and the
 /// reference's `ZL_DCtx_decompressMultiTBuffer` with library-allocated
 /// outputs.
+///
+/// `rust-typed` drops the returned outputs inside the timed closure, while
+/// `rust-typed-into` keeps them for the next iteration: the comparison is
+/// end to end, since freeing (and faulting fresh blocks in again) is the
+/// cost `decompress_typed_into` removes.
 fn typed(c: &mut Criterion) {
     let mut group = c.benchmark_group("decompress-typed");
     for rows in [1u32 << 16, 3 << 17] {

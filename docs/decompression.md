@@ -14,7 +14,9 @@ The byte-oriented methods read frames with one serial output, as the reference's
 `data_type()`, `width()`, `content()` and, for strings, `string_lens()`.
 To decode many such frames, keep one `Vec<TypedOutput>` and pass it to
 `decompress_typed_into`: it refills the previous call's outputs instead of
-allocating new ones.
+allocating new ones. The decoder keeps the outputs' former buffers between
+calls, so the caller and the decoder together hold about twice the outputs'
+size; under `RetentionPolicy::Bounded` those buffers count toward the bound.
 
 By default one call decodes exactly one frame and rejects trailing bytes.
 `FrameMode::Concatenated` decodes every frame until the input ends. Both checksums
