@@ -29,7 +29,30 @@ fn agree(frame: &[u8]) -> Vec<mopenzl::TypedOutput> {
             assert_eq!(ours.width(), theirs.width);
         }
     }
+    agree_into(frame, &outputs);
     outputs
+}
+
+/// `decompress_typed_into` decodes `frame` to `expected` whatever `outputs`
+/// held before: nothing, stale outputs of other types, or the frame's own
+/// outputs from the previous call.
+fn agree_into(frame: &[u8], expected: &[mopenzl::TypedOutput]) {
+    let mut decoder = Decompressor::default();
+    let stale = || {
+        let mut stale = Decompressor::default()
+            .decompress_typed(
+                &graph::compress(&[Input::Serial(&[7; 300])], &Graph::STORE, &[]).unwrap(),
+            )
+            .unwrap();
+        stale.extend(core::iter::repeat_n(mopenzl::TypedOutput::default(), 24));
+        stale
+    };
+    for mut outputs in [Vec::new(), stale()] {
+        for _ in 0..2 {
+            decoder.decompress_typed_into(frame, &mut outputs).unwrap();
+            assert_eq!(outputs, expected);
+        }
+    }
 }
 
 #[test]
@@ -90,6 +113,11 @@ fn a_single_numeric_output_is_typed() {
     trailing.push(0);
     assert!(matches!(
         Decompressor::default().decompress_typed(&trailing),
+        Err(DecodeError::TrailingData { .. })
+    ));
+    let mut outputs = Vec::new();
+    assert!(matches!(
+        Decompressor::default().decompress_typed_into(&trailing, &mut outputs),
         Err(DecodeError::TrailingData { .. })
     ));
     let mut damaged = frame;

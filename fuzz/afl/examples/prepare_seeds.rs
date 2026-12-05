@@ -16,6 +16,8 @@
 //!
 //! - `typed_frames/`: typed and multi-input frames of standard graphs, with
 //!   truncated and corrupted copies, for `decompress_typed`;
+//! - `typed_into/`: pairs of those frames behind `decompress_typed_into`'s
+//!   control byte and length prefixes, with a corrupted copy of each;
 //! - `typed_params/`: a `typed_roundtrip` header and typed inputs;
 //! - `configs/`: a dictionary bundle, ML selector and clustering CBOR blobs, an
 //!   SDDL description and SDDL2 bytecode, each behind the selector byte
@@ -306,9 +308,15 @@ fn main() {
     }
     let corpus = Corpus::new();
     let typed_frames_dir = root.join("typed_frames");
+    let typed_into_dir = root.join("typed_into");
     let typed_params_dir = root.join("typed_params");
     let configs_dir = root.join("configs");
-    for dir in [&typed_frames_dir, &typed_params_dir, &configs_dir] {
+    for dir in [
+        &typed_frames_dir,
+        &typed_into_dir,
+        &typed_params_dir,
+        &configs_dir,
+    ] {
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir).expect("seed directory");
     }
@@ -341,7 +349,33 @@ fn main() {
     write(&framed_dir, "empty", &empty);
     commit_seed("framed_decode", "empty", &empty);
 
-    for (name, frame) in typed_frames(&corpus) {
+    // `decompress_typed_into` reads a control byte and length-prefixed
+    // frames: each seed decodes a typed frame and the next one (another
+    // shape) into one reused vector, starting with five stale outputs and
+    // going over the pair twice; the `-flipped` copy fails in the middle.
+    let typed = typed_frames(&corpus);
+    for (index, (name, frame)) in typed.iter().enumerate() {
+        let (_, next) = &typed[(index + 1) % typed.len()];
+        let (Ok(first), Ok(second)) = (u16::try_from(frame.len()), u16::try_from(next.len()))
+        else {
+            continue;
+        };
+        let mut seed = vec![0x25];
+        seed.extend_from_slice(&first.to_le_bytes());
+        seed.extend_from_slice(frame);
+        seed.extend_from_slice(&second.to_le_bytes());
+        seed.extend_from_slice(next);
+        write(&typed_into_dir, name, &seed);
+        if seed.len() <= 4096 {
+            commit_seed("decompress_typed_into", name, &seed);
+        }
+        let mut flipped = seed.clone();
+        flipped[3 + frame.len() / 2] ^= 0x40;
+        write(&typed_into_dir, &format!("{name}-flipped"), &flipped);
+    }
+    commit_seed("decompress_typed_into", "empty", &[]);
+
+    for (name, frame) in typed {
         write(&typed_frames_dir, &name, &frame);
         commit_seed("decompress_typed", &name, &frame);
         write(
@@ -425,6 +459,7 @@ fn main() {
         &stream,
         &frames,
         &typed_frames_dir,
+        &typed_into_dir,
         &typed_params_dir,
         &configs_dir,
     ] {

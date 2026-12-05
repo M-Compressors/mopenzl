@@ -13,7 +13,7 @@ what runs inside a frame, read [graphs](graphs.md).
 | Append to an existing Vec | `compress_into` | `decompress_into` |
 | Write into a caller-owned slice | `compress_to_slice` | `decompress_to_slice` |
 | Write into uninitialized memory | `compress_to_uninit` | `decompress_to_uninit` |
-| Typed and multiple inputs / outputs | `compress_inputs`, `compress_inputs_into` | `decompress_typed` → `Vec<TypedOutput>` |
+| Typed and multiple inputs / outputs | `compress_inputs`, `compress_inputs_into` | `decompress_typed` → `Vec<TypedOutput>`, `decompress_typed_into` |
 | Choose the graph / codec nodes | `Compressor::builder(..).with_graph(..)` / `ParallelCompressor::builder(..).with_graph(..)` | — (the frame carries its own) |
 | Pull output through `std::io::Read` | `Compressor::reader` | `Decompressor::reader` |
 | Push input through `std::io::Write` | `Compressor::writer` | `Decompressor::writer` |

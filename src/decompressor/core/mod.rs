@@ -454,13 +454,18 @@ impl Engine {
         result.map(|()| false)
     }
 
-    /// Decodes the single frame at the front of `src` into its typed
-    /// outputs and returns them with the bytes consumed.
+    /// Decodes the single frame at the front of `src` into `outputs` and
+    /// returns the bytes consumed.
+    ///
+    /// `outputs` is resized to the frame's outputs; the entries it already
+    /// holds are reset and keep their buffers, so an earlier call's outputs
+    /// are refilled rather than reallocated.
     pub(crate) fn decode_typed(
         &mut self,
         config: &DecoderConfig,
         src: &[u8],
-    ) -> Result<(Vec<TypedOutput>, usize), DecodeError> {
+        outputs: &mut Vec<TypedOutput>,
+    ) -> Result<usize, DecodeError> {
         let limits = config.limits();
         let truncated = |error: Parse| match error {
             Parse::Truncated => DecodeError::UnexpectedEndOfInput,
@@ -477,8 +482,12 @@ impl Engine {
             return Err(DecodeError::OutputLimitExceeded { limit });
         }
         self.open_frame(&info)?;
-        let mut outputs: Vec<TypedOutput> =
-            specs.iter().map(|spec| TypedOutput::new(spec.ty)).collect();
+        outputs.truncate(specs.len());
+        for (out, spec) in outputs.iter_mut().zip(&specs) {
+            out.reset(spec.ty);
+        }
+        let reused = outputs.len();
+        outputs.extend(specs[reused..].iter().map(|spec| TypedOutput::new(spec.ty)));
         let mut pos = info.header_len;
         let mut chunks = 0u64;
         loop {
@@ -504,7 +513,7 @@ impl Engine {
                     let chunk = src
                         .get(pos..pos.saturating_add(len))
                         .ok_or(DecodeError::UnexpectedEndOfInput)?;
-                    self.decode_typed_chunk(chunk, &info, &specs, config, &mut outputs)?;
+                    self.decode_typed_chunk(chunk, &info, &specs, config, outputs)?;
                     pos += len;
                     chunks += 1;
                 }
@@ -526,7 +535,7 @@ impl Engine {
                 decoded,
             });
         }
-        Ok((outputs, pos))
+        Ok(pos)
     }
 
     /// Decodes `chunk` and appends its share of every output.
@@ -595,12 +604,17 @@ impl Engine {
                 }
             }
             let width = input.width;
+            // The stream is not read again in this chunk: an output that is
+            // still empty takes its buffers instead of a copy of them, and the
+            // stream gets the output's former (emptied) buffers in exchange.
+            // Outputs refilled by `decompress_typed_into` bring the capacity
+            // of the previous frame, so a steady shape of frames stops
+            // allocating; fresh outputs bring none, as before.
             let appended =
                 if out.has_no_content() && matches!(self.layout.streams[id], Source::Node(_)) {
-                    // The stream is not read again in this chunk: the output
-                    // takes its buffers instead of a copy of them.
                     let (bytes, lens) = self.buffers[id].take_content();
                     out.adopt(width, bytes, lens)
+                        .map(|(bytes, lens)| self.buffers[id].give_spare(bytes, lens))
                 } else {
                     out.append(width, input.bytes, input.lens)
                 };

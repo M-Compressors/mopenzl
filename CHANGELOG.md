@@ -4,6 +4,21 @@
 
 ### Changes
 
+- `Decompressor::decompress_typed_into` decodes a typed or multi-output frame
+  into a caller's `Vec<TypedOutput>`, refilling the outputs of an earlier call
+  instead of allocating new ones. An output still takes its stream's buffer
+  without a copy; the stream now gets the output's former buffer in exchange,
+  so for frames of a steady shape the same buffers alternate between caller
+  and decoder. Where the allocator returns large blocks to the system
+  (`MALLOC_MMAP_THRESHOLD_=1048576`), `decompress-typed/series` decodes 27 MiB
+  in 7.9 ms instead of 11.1 ms and 4.5 MiB in 0.91 ms instead of 1.43 ms; with
+  glibc's default recycling it is level with `decompress_typed` on 27 MiB
+  (8.27 ms against 8.37 ms) and 2-8% slower on 4.5 MiB, where the
+  alternating buffer is less cache-hot than the block glibc just freed.
+  `decompress_typed` is unchanged. The decoder keeps the outputs' former
+  buffers between calls, so the caller and the decoder together hold about
+  twice the outputs' size, and under `RetentionPolicy::Bounded` the spares
+  count toward the bound.
 - `hotpath` 0.33.1 for the profiling features, the Criterion benches and
   `benchmarks/comparison` (which was still on 0.31 and so locked a second
   `hotpath` beside the library's). 0.33.1 is the floor: `hotpath-macros`
