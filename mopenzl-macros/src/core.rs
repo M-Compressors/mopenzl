@@ -5,15 +5,20 @@
 //! the marker: the columnar encoder reads the field's number and codec from
 //! it, and every other serializer sees the newtype as its value. A numbered
 //! field also gets the alias `#N`, the key the columnar decoder reads it by.
+//!
+//! A field with its own serializer (`with`, `serialize_with`) is serialized
+//! through a wrapper type declared next to the item, generic over the item's
+//! parameters the field's type mentions and bounded by the predicates that
+//! mention only those.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Data, DeriveInput, Expr, ExprLit, Fields, Lit, LitInt, LitStr, Meta, Path, Token,
-    Type, parse_quote,
+    Attribute, Data, DeriveInput, Expr, ExprLit, Fields, GenericParam, Generics, Ident, Lit,
+    LitInt, LitStr, Meta, Path, Token, Type, WhereClause, WherePredicate, parse_quote,
 };
 
 /// The newtype-name prefix the encoder reads markers from; `MARKER` in
@@ -50,11 +55,24 @@ impl Column {
 struct Item {
     /// The path of the `mopenzl` crate.
     krate: Path,
+    /// The item's name, for generated wrapper types.
+    name: String,
     /// Whether the item derives `Serialize`; without it no function is
     /// generated, and numbered fields only get their alias.
     serializes: bool,
-    /// Whether the item has generic parameters.
-    generic: bool,
+    /// The item's generic parameters and where clause.
+    generics: Generics,
+    /// The serializing bounds of the item's `#[serde(bound)]`.
+    bounds: Vec<WherePredicate>,
+}
+
+/// A field's own serialization, taken out of its `#[serde]` attributes.
+#[derive(Default)]
+struct Own {
+    /// The function its `with` or `serialize_with` names.
+    function: Option<TokenStream>,
+    /// The serializing bounds of its `#[serde(bound)]`, if it has one.
+    bounds: Option<Vec<WherePredicate>>,
 }
 
 /// Expands `#[columns(attr)] item`.
@@ -68,8 +86,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let mut input: DeriveInput = syn::parse2(item)?;
     let cx = Item {
         krate,
+        name: input.ident.unraw().to_string(),
         serializes: derives_serialize(&input.attrs)?,
-        generic: !input.generics.params.is_empty(),
+        generics: input.generics.clone(),
+        bounds: container_bounds(&input.attrs)?,
     };
     let base = snake(&input.ident.unraw().to_string());
     let mut helpers = Vec::new();
@@ -124,6 +144,135 @@ fn derives_serialize(attrs: &[Attribute]) -> syn::Result<bool> {
     Ok(false)
 }
 
+/// The serializing predicates of an item's `#[serde(bound)]`.
+fn container_bounds(attrs: &[Attribute]) -> syn::Result<Vec<WherePredicate>> {
+    let mut bounds = Vec::new();
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+        for meta in metas.iter().filter(|meta| meta.path().is_ident("bound")) {
+            bounds.extend(serialize_bound(meta)?.unwrap_or_default());
+        }
+    }
+    Ok(bounds)
+}
+
+/// The predicates `bound = "..."` or `bound(serialize = "...")` gives the
+/// `Serialize` impl; `None` when it gives only deserializing ones.
+fn serialize_bound(meta: &Meta) -> syn::Result<Option<Vec<WherePredicate>>> {
+    let text = match meta {
+        Meta::NameValue(_) => Some(string_value(meta)?),
+        Meta::List(list) => {
+            let mut text = None;
+            list.parse_nested_meta(|nested| {
+                let value: LitStr = nested.value()?.parse()?;
+                if nested.path.is_ident("serialize") {
+                    text = Some(value.value());
+                }
+                Ok(())
+            })?;
+            text
+        }
+        Meta::Path(path) => return Err(syn::Error::new(path.span(), "expected a bound")),
+    };
+    text.map(|text| {
+        let clause: WhereClause = syn::parse_str(&format!("where {text}"))?;
+        Ok(clause.predicates.into_iter().collect())
+    })
+    .transpose()
+}
+
+/// The identifiers and lifetimes (as `'name`) `tokens` mention.
+fn mentions(tokens: TokenStream, out: &mut Vec<String>) {
+    let mut lifetime = false;
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => mentions(group.stream(), out),
+            TokenTree::Ident(ident) if lifetime => out.push(format!("'{ident}")),
+            TokenTree::Ident(ident) => out.push(ident.to_string()),
+            TokenTree::Punct(punct) => {
+                lifetime = punct.as_char() == '\'';
+                continue;
+            }
+            TokenTree::Literal(_) => {}
+        }
+        lifetime = false;
+    }
+}
+
+/// The name a generic parameter is mentioned by.
+fn param_name(param: &GenericParam) -> String {
+    match param {
+        GenericParam::Lifetime(param) => format!("'{}", param.lifetime.ident),
+        GenericParam::Type(param) => param.ident.to_string(),
+        GenericParam::Const(param) => param.ident.to_string(),
+    }
+}
+
+/// The part of the item's generics a wrapper around a field of type `ty`
+/// needs: the parameters `ty` mentions, without defaults, and the
+/// predicates (inline, where clause, item and field `#[serde(bound)]`) that
+/// mention some of those and no other parameter.
+fn wrapper_generics(
+    generics: &Generics,
+    ty: &Type,
+    extra: &[WherePredicate],
+) -> (Vec<GenericParam>, Vec<WherePredicate>) {
+    let all: Vec<String> = generics.params.iter().map(param_name).collect();
+    let mut in_type = Vec::new();
+    mentions(ty.to_token_stream(), &mut in_type);
+    let used: Vec<String> = all
+        .iter()
+        .filter(|name| in_type.contains(name))
+        .cloned()
+        .collect();
+    // Whether `tokens` mention a used parameter and no unused one.
+    let fits = |tokens: TokenStream| {
+        let mut names = Vec::new();
+        mentions(tokens, &mut names);
+        let params: Vec<&String> = names.iter().filter(|name| all.contains(name)).collect();
+        !params.is_empty() && params.iter().all(|name| used.contains(name))
+    };
+    let mut params = Vec::new();
+    let mut predicates = Vec::new();
+    for param in &generics.params {
+        if !used.contains(&param_name(param)) {
+            continue;
+        }
+        let mut param = param.clone();
+        match &mut param {
+            GenericParam::Lifetime(lifetime) => {
+                lifetime.colon_token = None;
+                lifetime.bounds.clear();
+            }
+            GenericParam::Type(ty) => {
+                ty.default = None;
+                let ident = &ty.ident;
+                for bound in core::mem::take(&mut ty.bounds) {
+                    let predicate: WherePredicate = parse_quote!(#ident: #bound);
+                    if fits(predicate.to_token_stream()) {
+                        predicates.push(predicate);
+                    }
+                }
+                ty.colon_token = None;
+            }
+            GenericParam::Const(constant) => {
+                constant.default = None;
+            }
+        }
+        params.push(param);
+    }
+    let clause = generics
+        .where_clause
+        .iter()
+        .flat_map(|clause| &clause.predicates);
+    for predicate in clause.chain(extra) {
+        if fits(predicate.to_token_stream()) {
+            predicates.push(predicate.clone());
+        }
+    }
+    (params, predicates)
+}
+
 /// `CamelCase` as `camel_case`, for generated function names.
 fn snake(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
@@ -167,29 +316,21 @@ fn mark_fields(
             let alias = format!("#{id}");
             field.attrs.push(parse_quote!(#[serde(alias = #alias)]));
         }
-        let user = take_serializer(&mut field.attrs)?;
+        let own = take_serializer(&mut field.attrs)?;
         if !cx.serializes {
             continue;
         }
-        if user.is_some() && cx.generic {
-            return Err(syn::Error::new(
-                field.span(),
-                "#[column] cannot wrap `with` or `serialize_with` in a generic type",
-            ));
-        }
-        let name = format_ident!("__mopenzl_columns_{}_{}", base, helpers.len());
-        helpers.push(helper(
-            &name,
-            &column.marker(),
-            user.as_ref(),
-            &field.ty,
-            cx,
-        ));
+        let index = helpers.len();
+        let name = format_ident!("__mopenzl_columns_{}_{}", base, index);
+        helpers.push(helper(&name, index, &column.marker(), &own, &field.ty, cx));
         let path = name.to_string();
         field
             .attrs
             .push(parse_quote!(#[serde(serialize_with = #path)]));
-        if cx.generic {
+        // serde infers no bound for a `serialize_with` field; the plain
+        // helper needs the field to be `Serialize`, unless the field states
+        // its own bounds.
+        if own.function.is_none() && own.bounds.is_none() && !cx.generics.params.is_empty() {
             let ty = &field.ty;
             let krate = &cx.krate;
             let bound = quote!(#ty: #krate::framing::serde::__private::Serialize).to_string();
@@ -252,13 +393,13 @@ fn take_column(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Column>> {
 
 /// Takes the field's own `with` or `serialize_with` out of its `#[serde]`
 /// attributes, keeping `with`'s deserializer, and returns the serializing
-/// function.
+/// function and the field's serializing bounds.
 ///
 /// # Errors
 ///
 /// A field serde skips or flattens, or a malformed `#[serde]` attribute.
-fn take_serializer(attrs: &mut Vec<Attribute>) -> syn::Result<Option<TokenStream>> {
-    let mut user = None;
+fn take_serializer(attrs: &mut Vec<Attribute>) -> syn::Result<Own> {
+    let mut own = Own::default();
     for attr in attrs
         .iter_mut()
         .filter(|attr| attr.path().is_ident("serde"))
@@ -279,13 +420,18 @@ fn take_serializer(attrs: &mut Vec<Attribute>) -> syn::Result<Option<TokenStream
             if path.is_ident("with") {
                 let module = string_value(&meta)?;
                 let function: Path = syn::parse_str(&module)?;
-                user = Some(quote!(#function::serialize));
+                own.function = Some(quote!(#function::serialize));
                 let deserialize = format!("{module}::deserialize");
                 kept.push(parse_quote!(deserialize_with = #deserialize));
             } else if path.is_ident("serialize_with") {
                 let function: Path = syn::parse_str(&string_value(&meta)?)?;
-                user = Some(function.into_token_stream());
+                own.function = Some(function.into_token_stream());
             } else {
+                if path.is_ident("bound")
+                    && let Some(bounds) = serialize_bound(&meta)?
+                {
+                    own.bounds.get_or_insert_with(Vec::new).extend(bounds);
+                }
                 kept.push(meta);
             }
         }
@@ -295,7 +441,7 @@ fn take_serializer(attrs: &mut Vec<Attribute>) -> syn::Result<Option<TokenStream
         !attr.path().is_ident("serde")
             || !matches!(&attr.meta, Meta::List(list) if list.tokens.is_empty())
     });
-    Ok(user)
+    Ok(own)
 }
 
 /// The string of a `name = "value"` serde argument.
@@ -315,17 +461,18 @@ fn string_value(meta: &Meta) -> syn::Result<String> {
 /// The `serialize_with` function of a marked field: the value, through the
 /// field's own serializer if it has one, inside the marker newtype.
 fn helper(
-    name: &syn::Ident,
+    name: &Ident,
+    index: usize,
     marker: &str,
-    user: Option<&TokenStream>,
+    own: &Own,
     ty: &Type,
     cx: &Item,
 ) -> TokenStream {
     let krate = &cx.krate;
     let private = quote!(#krate::framing::serde::__private);
     let marker = LitStr::new(marker, Span::call_site());
-    match user {
-        None => quote! {
+    let Some(function) = &own.function else {
+        return quote! {
             #[doc(hidden)]
             fn #name<__V, __S>(
                 value: &__V,
@@ -340,31 +487,53 @@ fn helper(
             {
                 #private::column(#marker, value, serializer)
             }
-        },
-        Some(user) => quote! {
-            #[doc(hidden)]
-            fn #name<__S: #private::Serializer>(
-                value: &#ty,
-                serializer: __S,
+        };
+    };
+    let mut extra = cx.bounds.clone();
+    extra.extend(own.bounds.iter().flatten().cloned());
+    let (params, predicates) = wrapper_generics(&cx.generics, ty, &extra);
+    let args: Vec<TokenStream> = params
+        .iter()
+        .map(|param| match param {
+            GenericParam::Lifetime(param) => param.lifetime.to_token_stream(),
+            GenericParam::Type(param) => param.ident.to_token_stream(),
+            GenericParam::Const(param) => param.ident.to_token_stream(),
+        })
+        .collect();
+    let clause = if predicates.is_empty() {
+        quote!()
+    } else {
+        quote!(where #(#predicates,)*)
+    };
+    let wrapper = format_ident!("__MopenzlColumns{}{}", cx.name, index);
+    quote! {
+        #[doc(hidden)]
+        struct #wrapper<'__a, #(#params),*>(&'__a #ty) #clause;
+
+        impl<'__a, #(#params),*> #private::Serialize for #wrapper<'__a, #(#args),*> #clause {
+            fn serialize<__T: #private::Serializer>(
+                &self,
+                serializer: __T,
             ) -> ::core::result::Result<
-                <__S as #private::Serializer>::Ok,
-                <__S as #private::Serializer>::Error,
+                <__T as #private::Serializer>::Ok,
+                <__T as #private::Serializer>::Error,
             > {
-                struct __Column<'__a>(&'__a #ty);
-                impl #private::Serialize for __Column<'_> {
-                    fn serialize<__T: #private::Serializer>(
-                        &self,
-                        serializer: __T,
-                    ) -> ::core::result::Result<
-                        <__T as #private::Serializer>::Ok,
-                        <__T as #private::Serializer>::Error,
-                    > {
-                        #user(self.0, serializer)
-                    }
-                }
-                #private::column(#marker, &__Column(value), serializer)
+                #function(self.0, serializer)
             }
-        },
+        }
+
+        #[doc(hidden)]
+        fn #name<#(#params,)* __S: #private::Serializer>(
+            value: &#ty,
+            serializer: __S,
+        ) -> ::core::result::Result<
+            <__S as #private::Serializer>::Ok,
+            <__S as #private::Serializer>::Error,
+        >
+        #clause
+        {
+            #private::column(#marker, &#wrapper(value), serializer)
+        }
     }
 }
 
@@ -507,20 +676,102 @@ mod tests {
             quote!(),
             quote! {
                 #[derive(Serialize)]
-                struct Row<T> { #[column(codec = "zstd")] value: T }
+                struct Row<T> { #[column(codec = "zstd")] value: T, #[serde(bound(serialize = "U: Clone"))] #[column(id = 1)] other: U }
             },
         );
         assert!(out.contains(
             "bound (serialize = \"T : :: mopenzl :: framing :: serde :: __private :: Serialize\")"
         ));
-        let wrapped = error(
+        assert_eq!(out.matches("bound (serialize").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn own_serializers_in_generic_types_get_a_generic_wrapper() {
+        let out = expanded(
             quote!(),
             quote! {
                 #[derive(Serialize)]
-                struct Row<T> { #[serde(serialize_with = "f")] #[column(codec = "zstd")] value: T }
+                #[serde(bound(serialize = "T: Clone"), rename_all = "camelCase")]
+                struct Row<'a, T: Display + Into<U>, U = u8, const N: usize = 4>
+                where
+                    T: Debug,
+                    U: Copy,
+                    [u16; N]: Sized,
+                {
+                    #[serde(serialize_with = "as_text", bound(serialize = "T: Ord", deserialize = "T: Eq"))]
+                    #[column(codec = "zstd")]
+                    label: &'a T,
+                    #[serde(with = "seq")]
+                    #[column(id = 2)]
+                    items: [u16; N],
+                    plain: U,
+                }
             },
         );
-        assert!(wrapped.contains("generic"));
+        // `label` mentions `'a` and `T`: they, and only bounds on them, carry over.
+        assert!(out.contains("struct __MopenzlColumnsRow0 < '__a , 'a , T > (& '__a & 'a T) where T : Display , T : Debug , T : Clone , T : Ord ,"), "{out}");
+        assert!(
+            out.contains("fn __mopenzl_columns_row_0 < 'a , T , __S"),
+            "{out}"
+        );
+        assert!(
+            out.contains("__MopenzlColumnsRow0 < '__a , 'a , T >"),
+            "{out}"
+        );
+        // `items` mentions only `N`; its default is dropped.
+        assert!(out.contains("struct __MopenzlColumnsRow1 < '__a , const N : usize > (& '__a [u16 ; N]) where [u16 ; N] : Sized ,"), "{out}");
+        assert!(out.contains("seq :: serialize (self . 0 , serializer)"));
+        assert!(!out.contains("T : Into"));
+    }
+
+    #[test]
+    fn a_wrapper_without_parameters_has_no_where_clause() {
+        let out = expanded(
+            quote!(),
+            quote! {
+                #[derive(Serialize)]
+                struct Row<T> { #[serde(serialize_with = "f")] #[column(codec = "zstd")] at: u64, rest: T }
+            },
+        );
+        assert!(
+            out.contains("struct __MopenzlColumnsRow0 < '__a , > (& '__a u64) ;"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn serialize_bounds_are_read_from_either_form() {
+        let pair: Meta = parse_quote!(bound = "T: Clone, U: Copy");
+        assert_eq!(serialize_bound(&pair).unwrap().unwrap().len(), 2);
+        let list: Meta = parse_quote!(bound(deserialize = "T: Eq"));
+        assert!(serialize_bound(&list).unwrap().is_none());
+        let flag: Meta = parse_quote!(bound);
+        assert!(serialize_bound(&flag).is_err());
+        let broken: Meta = parse_quote!(bound(serialize = 3));
+        assert!(serialize_bound(&broken).is_err());
+        let invalid: Meta = parse_quote!(bound = "T:: ::");
+        assert!(serialize_bound(&invalid).is_err());
+        let attrs: Vec<Attribute> = vec![
+            parse_quote!(#[serde(bound = "T: Clone")]),
+            parse_quote!(#[derive(Serialize)]),
+        ];
+        assert_eq!(container_bounds(&attrs).unwrap().len(), 1);
+        let bad: Vec<Attribute> = vec![parse_quote!(#[serde(=)])];
+        assert!(container_bounds(&bad).is_err());
+    }
+
+    #[test]
+    fn mentions_names_identifiers_and_lifetimes() {
+        let mut out = Vec::new();
+        mentions(quote!(&'a Vec<(T, [u8; N])>), &mut out);
+        assert_eq!(out, ["'a", "Vec", "T", "u8", "N"]);
+        let params: Vec<GenericParam> = vec![
+            parse_quote!('a),
+            parse_quote!(T),
+            parse_quote!(const N: usize),
+        ];
+        let names: Vec<String> = params.iter().map(param_name).collect();
+        assert_eq!(names, ["'a", "T", "N"]);
     }
 
     #[test]

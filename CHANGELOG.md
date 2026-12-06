@@ -51,6 +51,9 @@
   and the C library decodes the routed frames. Other formats see marked
   types unchanged. A codec that cannot be used is the new
   `SerdeError::Codec`. Field names are now limited to 65534 bytes.
+- `#[column]` keeps a field's own `with` or `serialize_with` in generic types:
+  the expansion declares a wrapper next to the item over the parameters the
+  field's type mentions and the bounds on them.
 - The workspace shares one version: `[workspace.package]` holds the version,
   edition, minimum Rust, license and links that `mopenzl`, `mopenzl-macros`
   and `openzl-ffi` inherit (`openzl-ffi` moves from 0.1.0 to the crate

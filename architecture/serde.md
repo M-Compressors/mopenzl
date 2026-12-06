@@ -219,12 +219,34 @@ The marker is a generated `serialize_with` function,
 serializer but the columnar one passes a newtype through, so JSON and other
 formats see the type as before (and accept the extra alias `#N`). A type
 that does not derive `Serialize` only gets the aliases; a generic type gets
-`#[serde(bound(serialize = "T: Serialize"))]` for the marked field, since
-serde infers no bound for a `serialize_with` field. A marked field cannot be
-skipped or flattened, and a field with its own serializer cannot be marked
-in a generic type (the wrapper type the expansion declares cannot name the
-type's parameters); these, a tuple field number, a repeated number and
+`#[serde(bound(serialize = "<field type>: Serialize"))]` for the marked
+field, since serde infers no bound for a `serialize_with` field, unless the
+field states its own `bound`.
+
+A field with its own `with` or `serialize_with` keeps it: the helper wraps
+the value in a type `__MopenzlColumns<Item><n>` whose `Serialize` calls the
+user's function, and the columnar serializer meets that function inside the
+marker newtype. The wrapper is declared next to the item, so it can name the
+item's parameters, but Rust rejects unused ones; it takes only the
+parameters (lifetimes, types, consts) the field's type mentions, without
+their defaults, and the predicates that mention some of those and no other
+parameter: inline bounds, the where clause, and the serializing part of the
+item's and the field's `#[serde(bound)]`. A predicate that ties a field
+parameter to another one is dropped, so a bound the user's function needs
+must be stated on the field's own parameters. A marked field cannot be
+skipped or flattened; that, a tuple field number, a repeated number and
 unknown keys are compile errors.
+
+```mermaid
+flowchart TD
+    F["marked field: ty, own serializer?"] --> O{"with / serialize_with?"}
+    O -- no --> P["helper&lt;V: Serialize&gt;: column(marker, value)"]
+    O -- yes --> M["mentions(ty): parameters of the item it names"]
+    M --> G["wrapper params: those, defaults dropped"]
+    G --> W["predicates: inline, where, #[serde(bound)] of item and field<br/>kept if they name only wrapper params"]
+    W --> S["struct __MopenzlColumns&lt;Item&gt;&lt;n&gt;&lt;'__a, params&gt;(&'__a ty)<br/>impl Serialize: user(self.0)"]
+    S --> H["helper&lt;params, S&gt;: column(marker, &wrapper(value))"]
+```
 
 ```mermaid
 sequenceDiagram

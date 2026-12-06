@@ -528,3 +528,125 @@ fn types_sharing_a_place_share_their_numbered_fields() {
         [serde_json::json!({"#1": 1}), serde_json::json!({"#1": 2})]
     );
 }
+
+fn display<T: std::fmt::Display, S: serde::Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+fn parse<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+/// `[u16; N]` as a sequence, for const generic arrays.
+mod array {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<const N: usize, S: Serializer>(
+        values: &[u16; N],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(values)
+    }
+
+    pub fn deserialize<'de, const N: usize, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[u16; N], D::Error> {
+        Vec::<u16>::deserialize(deserializer)?
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("wrong length"))
+    }
+}
+
+#[test]
+fn own_serializers_work_in_generic_types() {
+    #[columns]
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Labeled<T: std::fmt::Display + std::str::FromStr, U = u8, const N: usize = 2>
+    where
+        T::Err: std::fmt::Display,
+    {
+        #[serde(serialize_with = "display", deserialize_with = "parse")]
+        #[column(id = 1, codec = "zstd")]
+        label: T,
+        #[serde(with = "array")]
+        #[column(id = 2, codec = "store")]
+        samples: [u16; N],
+        plain: U,
+    }
+    let rows_: Vec<Labeled<u64, i8, 3>> = (0..100)
+        .map(|i| Labeled {
+            label: i * 1_000,
+            samples: [i as u16, 1, 2],
+            plain: -(i as i8),
+        })
+        .collect();
+    let container = rows(&mut compressor(), &rows_);
+    assert_eq!(read::<Labeled<u64, i8, 3>>(&container), rows_);
+    frames_decode_in_c(&container);
+    let values: Vec<serde_json::Value> = read(&container);
+    assert_eq!(
+        values[2],
+        serde_json::json!({"#1": "2000", "#2": [2, 1, 2], "plain": -2})
+    );
+    let json = serde_json::to_string(&rows_[1]).unwrap();
+    assert_eq!(json, r#"{"label":"1000","samples":[1,1,2],"plain":-1}"#);
+}
+
+#[test]
+fn borrowed_fields_with_own_serializers_are_written() {
+    #[columns]
+    #[derive(Serialize)]
+    struct Borrowed<'a, T: ?Sized + std::fmt::Display> {
+        #[serde(serialize_with = "display")]
+        #[column(codec = "zstd")]
+        name: &'a T,
+        // A field's own bound replaces the one `#[columns]` would add.
+        #[serde(bound(serialize = "T: Serialize"))]
+        #[column(id = 3)]
+        again: &'a T,
+    }
+    #[columns]
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Owned {
+        name: String,
+        #[column(id = 3)]
+        again: String,
+    }
+    #[derive(Debug)]
+    struct Name;
+    impl std::fmt::Display for Name {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("ann")
+        }
+    }
+    impl Serialize for Name {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+    let name = Name;
+    let container = rows(
+        &mut compressor(),
+        &[Borrowed {
+            name: &name,
+            again: &name,
+        }],
+    );
+    assert_eq!(
+        read::<Owned>(&container),
+        [Owned {
+            name: "ann".into(),
+            again: "ann".into()
+        }]
+    );
+}

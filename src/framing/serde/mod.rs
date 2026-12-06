@@ -184,7 +184,7 @@ mod core;
 /// field serializes through a newtype that every serializer but the
 /// columnar one passes through. `#[columns(crate = "path")]` names this
 /// crate if it is renamed. A marked field cannot be skipped or flattened; its
-/// own `with` or `serialize_with` is kept, except in generic types.
+/// own `with` or `serialize_with` is kept, in generic types too.
 ///
 /// # Errors
 ///
