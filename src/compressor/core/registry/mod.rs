@@ -155,7 +155,7 @@ impl NodeSpec {
 }
 
 /// A node of a registry: a standard node, possibly with replaced parameters.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct NodeDef {
     #[cfg(feature = "custom-codec")]
     pub(crate) custom: Option<crate::custom_codec::Registered>,
@@ -238,7 +238,7 @@ pub(crate) trait SegmentFn: Send + Sync {
 }
 
 /// What kind of graph an ID names (`GraphType_e`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum GraphKind {
     /// No graph.
     Illegal,
@@ -255,7 +255,7 @@ pub(crate) enum GraphKind {
 }
 
 /// A graph's description (`InternalGraphDesc`).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct GraphDef {
     pub(crate) name: Cow<'static, str>,
     pub(crate) kind: GraphKind,
@@ -307,7 +307,7 @@ impl RuntimeParams {
 }
 
 /// The graphs and nodes of one compressor, and its starting graph.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Registry {
     /// Identifies the registry that created an ID.
     pub(crate) owner: u32,

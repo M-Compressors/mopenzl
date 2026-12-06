@@ -1,9 +1,11 @@
 name: Release
 
-# Run by hand: pick a `v*` tag in "Use workflow from". The crate is published
-# through crates.io trusted publishing, so no API token is stored; the job
-# exchanges its GitHub OIDC identity for a short-lived crates.io token. Only
-# `mopenzl` is published; `openzl-ffi` is `publish = false`.
+# Run by hand: pick a `v*` tag in "Use workflow from". The crates are
+# published through crates.io trusted publishing, so no API token is stored;
+# the job exchanges its GitHub OIDC identity for a short-lived crates.io
+# token. `mopenzl-macros` is published first, then `mopenzl`, which pins it
+# to the same version; `openzl-ffi` is `publish = false`. Both published
+# crates need a trusted publisher for this workflow on crates.io.
 on:
   workflow_dispatch:
 
@@ -15,7 +17,7 @@ permissions:
 
 jobs:
   publish:
-    name: publish mopenzl to crates.io
+    name: publish mopenzl-macros and mopenzl to crates.io
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -33,16 +35,33 @@ jobs:
           # dependency on openzl-ffi is resolved from the workspace.
           submodules: true
       - uses: dtolnay/rust-toolchain@stable
-      - name: check the tag matches the package version
+      - name: check the tag matches the package versions
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "mopenzl") | .version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match mopenzl $version."
-            exit 1
-          fi
+          for crate in mopenzl-macros mopenzl; do
+            version=$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match $crate $version."
+              exit 1
+            fi
+          done
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
+      # A rerun after `mopenzl` failed finds the macros already published;
+      # skip them rather than fail.
+      - name: publish mopenzl-macros
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          if curl -fsS -A "mopenzl-release" \
+            "https://crates.io/api/v1/crates/mopenzl-macros/$version" > /dev/null 2>&1; then
+            echo "mopenzl-macros $version is already published."
+          else
+            cargo publish --package mopenzl-macros --locked
+          fi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      # Cargo waits until the macros are in the index before verifying
+      # `mopenzl` against them.
       - run: cargo publish --package mopenzl --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress, SerdeError};
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress, SerdeError, columns};
 use mopenzl::framing::{FramedCompressor, FramedDecodeConfig, FramedDecompressor, FramingConfig};
 use mopenzl::{DecodeLimits, DecoderConfig};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 /// Every column kind and shape of the layout: scalars of each width, strings,
 /// bytes, options, sequences, maps, enums with every variant form, unit and
 /// nested products, skipped fields, places that change shape (untagged and
-/// internally tagged enums), and maps keyed by names.
+/// internally tagged enums), maps keyed by names, and `#[columns]` field
+/// numbers and codecs.
+#[columns]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
     flag: bool,
@@ -34,6 +36,13 @@ pub struct Row {
     loose: Vec<Loose>,
     event: Event,
     attrs: BTreeMap<String, Loose>,
+    #[column(id = 1, codec = "zstd")]
+    numbered: Vec<u32>,
+    #[column(id = 2, codec = "field_lz")]
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    coded: Option<u16>,
+    #[column(codec = "store")]
+    stored: Choice,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,11 +53,18 @@ pub enum Loose {
     Pair(i8, i8),
 }
 
+#[columns]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
-    Start { at: u64 },
-    Stop { code: i32, reason: Option<String> },
+    Start {
+        #[column(id = 9)]
+        at: u64,
+    },
+    Stop {
+        code: i32,
+        reason: Option<String>,
+    },
     Ping,
 }
 
@@ -195,6 +211,11 @@ impl Source<'_> {
             attrs: (0..self.len(4))
                 .map(|_| (self.text(), self.loose()))
                 .collect(),
+            numbered: (0..self.len(4))
+                .map(|_| u32::from_le_bytes(self.array()))
+                .collect(),
+            coded: (self.byte() & 1 == 1).then(|| u16::from_le_bytes(self.array())),
+            stored: self.choice(),
         }
     }
 }

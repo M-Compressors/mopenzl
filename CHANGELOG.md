@@ -35,6 +35,28 @@
   layout (5.69x for that layout through serial OpenZL) and 11.50x for 200k
   numeric samples (3.96x). Rows decode at 350-650 MiB/s of row-major size;
   the columns themselves decode at C speed and rebuilding rows dominates.
+- `framing::serde::columns`, an attribute macro from the new
+  `mopenzl-macros` crate (pulled in by `serde`), placed above the serde
+  derives. `#[column(id = N)]` stores a named field by number instead of by
+  name, like protobuf: the block schema drops the name, a renamed field keeps
+  reading earlier rows, and the field also accepts the key `"#N"`, so
+  numbered structs read through untagged and internally tagged enums,
+  `flatten` and `serde_json::Value`. `#[column(codec = "graph")]` compresses
+  the columns of the field's values with the compressor's graph of that name
+  (a standard graph, or one registered with `GraphParams::with_name`); a
+  block with such columns is compressed with a router graph that sends each
+  marked column to its graph, converting it to serial bytes for serial-only
+  graphs, and the other columns together to the compressor's start graph.
+  Blocks without codecs are unchanged, the decoder needs no configuration,
+  and the C library decodes the routed frames. Other formats see marked
+  types unchanged. A codec that cannot be used is the new
+  `SerdeError::Codec`. Field names are now limited to 65534 bytes.
+- The workspace shares one version: `[workspace.package]` holds the version,
+  edition, minimum Rust, license and links that `mopenzl`, `mopenzl-macros`
+  and `openzl-ffi` inherit (`openzl-ffi` moves from 0.1.0 to the crate
+  version), and `[workspace.dependencies]` pins `mopenzl-macros` to the same
+  exact version. The release workflow publishes `mopenzl-macros` before
+  `mopenzl`, skipping it when that version is already on crates.io.
 - README, crate documentation and the book introduce the `serde` feature as a
   compressed serialization format for any Rust type, with examples and the
   measured ratios; `serde` is a crate keyword.

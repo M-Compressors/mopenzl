@@ -191,7 +191,7 @@ features = {json.dumps(features)}
     })
     # The serde layer follows framing, each direction, and std for its
     # transport adapters.
-    for item in ["", "BlockSize", "SerdeError"]:
+    for item in ["", "BlockSize", "SerdeError", "columns"]:
         probes["framing::serde" + (f"::{item}" if item else "")] = serde and either
     probes.update({
         "framing::serde::SerdeCompress": serde and compression,

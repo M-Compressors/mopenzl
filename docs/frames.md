@@ -250,3 +250,63 @@ like records, one set of columns per key, so JSON objects compress like
 structs. The decoder's `max_output_bytes` also
 bounds the rows, struct fields and sequence elements of one container. See the
 [columnar serde layout](../architecture/serde.md).
+
+### Number fields and choose codecs
+
+`#[columns]`, placed above the derives, reads `#[column(...)]` on fields.
+`id = N` stores the field by number instead of by name: the schema shrinks,
+and a renamed field that keeps its number reads the rows written before it.
+`codec = "name"` compresses the columns of the field's values with the
+compressor's graph of that name: a standard graph, or one registered under
+a name. Serial-only graphs such as `zstd` and `lz4` receive numbers as
+little-endian bytes and strings as their contents. Other columns, and every
+column of a block without codecs, keep the compressor's graph. JSON and other
+formats see the type unchanged.
+
+```rust
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress, columns};
+use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+use mopenzl::graph::{GraphBuilder, GraphParams, StandardGraph, StandardNode};
+use mopenzl::{Compressor, EncoderConfig};
+use serde::{Deserialize, Serialize};
+
+#[columns]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Trade {
+    #[column(id = 1, codec = "timestamps")]
+    at: u64,
+    #[column(id = 2, codec = "zstd")]
+    venue: String,
+    #[column(id = 3)]
+    price: u32,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A named graph: deltas of the timestamps, then field LZ.
+    let mut graphs = GraphBuilder::new();
+    let deltas = graphs.pipeline(&[StandardNode::DeltaInt.into()], StandardGraph::FieldLz)?;
+    graphs.parameterize_graph(deltas, GraphParams::default().with_name("timestamps"))?;
+    let graph = graphs.build(StandardGraph::CompressGeneric)?;
+    let compressor = Compressor::builder(EncoderConfig::default()).with_graph(graph).build()?;
+
+    let trades: Vec<Trade> = (0..10_000u64)
+        .map(|i| Trade {
+            at: 1_700_000_000_000 + i * 3,
+            venue: ["XNAS", "XNYS", "BATS"][i as usize % 3].into(),
+            price: 10_000 + (i % 25) as u32,
+        })
+        .collect();
+    let container = FramedCompressor::from(compressor).compress_rows(&trades, BlockSize::default())?;
+    let read: Vec<Trade> = FramedDecompressor::new(Default::default())?.decompress_rows(&container)?;
+    assert_eq!(read, trades);
+    Ok(())
+}
+```
+
+A numbered field also accepts the key `"#N"`, which is how the decoder hands
+it over, so numbered structs read through untagged and internally tagged
+enums, `#[serde(flatten)]` and `serde_json::Value` (where they appear as
+`"#N"` keys). A codec the compressor has no graph of, a graph with several
+inputs, or one that does not take the column's type fails with
+`SerdeError::Codec`. Only named fields take numbers; skipped and flattened
+fields cannot be marked. See [field numbers and codecs](../architecture/serde.md#field-numbers-and-codecs).

@@ -28,7 +28,7 @@ pub(crate) enum Prepared {
 }
 
 /// The loaded bundle: its identity and the materialized dictionaries.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct DictState {
     /// The bundle ID written to the frame header.
     pub(crate) id: BundleId,

@@ -7,7 +7,11 @@ use alloc::vec::Vec;
 
 use ::serde::ser::{self, Impossible, Serialize};
 
-use super::{Form, Kind, LAYOUT_VERSION, MAX_DEPTH, MAX_KEYS, NONE, ROOT, Shape, narrow_width};
+use super::{
+    CODEC_SLOT, Form, Kind, LAYOUT_VERSION, MARKER, MAX_DEPTH, MAX_KEYS, NONE, NUMBERED, ROOT,
+    Shape, narrow_width,
+};
+use crate::DataType;
 use crate::framing::serde::SerdeError;
 use crate::input::{Input, Numbers, Records, Strings};
 
@@ -23,15 +27,18 @@ struct Column {
     wide: Vec<u64>,
     /// The row that last journaled this column.
     epoch: u64,
+    /// The column's codec in `Shredder::codecs`, or [`NONE`].
+    codec: u32,
 }
 
 impl Column {
-    fn reset(&mut self, kind: Kind, epoch: u64) {
+    fn reset(&mut self, kind: Kind, epoch: u64, codec: u32) {
         self.kind = kind;
         self.bytes.clear();
         self.lens.clear();
         self.wide.clear();
         self.epoch = epoch;
+        self.codec = codec;
     }
 }
 
@@ -52,7 +59,10 @@ struct Site {
 #[derive(Clone, Debug)]
 struct Child {
     /// The field, variant or map key name; empty for positional children.
+    /// A numbered field keeps its name to be found by, and stores its number.
     name: Cow<'static, str>,
+    /// A struct field's number, or [`NONE`] for a field stored by name.
+    id: u32,
     /// The variant form; `Unit` for children of other shapes.
     form: Form,
     /// The site; `NONE` for unit variants, which have no body.
@@ -125,6 +135,8 @@ pub(in crate::framing::serde) struct Shredder {
     rows: u64,
     /// Approximate raw size of the block.
     bytes: usize,
+    /// The codecs columns of the block are marked with, in first-use order.
+    codecs: Vec<&'static str>,
 }
 
 impl Default for Shredder {
@@ -139,8 +151,22 @@ impl Default for Shredder {
             visit: 0,
             rows: 0,
             bytes: 0,
+            codecs: Vec::new(),
         }
     }
+}
+
+/// A block handed to [`Shredder::flush`]'s `emit`.
+pub(in crate::framing::serde) struct Emitted<'a> {
+    /// The layout descriptor.
+    pub(in crate::framing::serde) descriptor: &'a [u8],
+    /// One input per column; a column with a codec carries its slot, `k + 1`
+    /// for `codecs[k]`, as [`CODEC_SLOT`] metadata.
+    pub(in crate::framing::serde) inputs: &'a [Input<'a>],
+    /// The codecs of the block's columns.
+    pub(in crate::framing::serde) codecs: &'a [&'static str],
+    /// Each column's frame type and codec in `codecs`, or [`NONE`].
+    pub(in crate::framing::serde) columns: &'a [(DataType, u32)],
 }
 
 const fn root() -> Site {
@@ -177,11 +203,12 @@ impl Shredder {
         self.epoch = self.epoch.wrapping_add(1);
         self.journal.clear();
         let counts = (self.sites.len(), self.nodes.len(), self.columns.len());
-        let bytes = self.bytes;
+        let (bytes, codecs) = (self.bytes, self.codecs.len());
         let result = value.serialize(RowSerializer {
             shredder: self,
             site: ROOT,
             depth: 0,
+            codec: NONE,
         });
         match result {
             Ok(()) => {
@@ -190,6 +217,7 @@ impl Shredder {
             }
             Err(error) => {
                 self.rollback(counts, bytes);
+                self.codecs.truncate(codecs);
                 Err(error)
             }
         }
@@ -245,7 +273,7 @@ impl Shredder {
     /// `emit`'s error.
     pub(in crate::framing::serde) fn flush<R>(
         &mut self,
-        emit: impl FnOnce(&[u8], &[Input<'_>]) -> Result<R, SerdeError>,
+        emit: impl FnOnce(Emitted<'_>) -> Result<R, SerdeError>,
     ) -> Result<R, SerdeError> {
         for column in &mut self.columns {
             if matches!(column.kind, Kind::Len | Kind::Tag) {
@@ -260,12 +288,34 @@ impl Shredder {
             }
         }
         let descriptor = self.descriptor();
+        let columns: Vec<(DataType, u32)> = self
+            .columns
+            .iter()
+            .map(|column| (column.kind.layout().0, column.codec))
+            .collect();
+        let slots: Vec<[(i32, i32); 1]> = columns
+            .iter()
+            .map(|&(_, codec)| [(CODEC_SLOT, codec.wrapping_add(1) as i32)])
+            .collect();
         let inputs = self
             .columns
             .iter()
-            .map(column_input)
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = emit(&descriptor, &inputs)?;
+            .zip(&slots)
+            .map(|(column, slot)| {
+                let input = column_input(column)?;
+                Ok(if column.codec == NONE {
+                    input
+                } else {
+                    input.with_metadata(slot)
+                })
+            })
+            .collect::<Result<Vec<_>, SerdeError>>()?;
+        let result = emit(Emitted {
+            descriptor: &descriptor,
+            inputs: &inputs,
+            codecs: &self.codecs,
+            columns: &columns,
+        })?;
         drop(inputs);
         self.clear();
         Ok(result)
@@ -295,8 +345,13 @@ impl Shredder {
             }
             out.extend_from_slice(&(node.children.len() as u32).to_le_bytes());
             for child in &node.children {
-                out.extend_from_slice(&(child.name.len() as u16).to_le_bytes());
-                out.extend_from_slice(child.name.as_bytes());
+                if child.id == NONE {
+                    out.extend_from_slice(&(child.name.len() as u16).to_le_bytes());
+                    out.extend_from_slice(child.name.as_bytes());
+                } else {
+                    out.extend_from_slice(&NUMBERED.to_le_bytes());
+                    out.extend_from_slice(&child.id.to_le_bytes());
+                }
                 out.push(child.form as u8);
                 out.extend_from_slice(&child.site.to_le_bytes());
             }
@@ -312,6 +367,7 @@ impl Shredder {
         self.spare.extend(columns);
         self.rows = 0;
         self.bytes = 0;
+        self.codecs.clear();
     }
 
     fn touch_site(&mut self, id: u32) {
@@ -354,22 +410,23 @@ impl Shredder {
         column
     }
 
-    fn new_column(&mut self, kind: Kind) -> u32 {
+    fn new_column(&mut self, kind: Kind, codec: u32) -> u32 {
         let mut column = self.spare.pop().unwrap_or_else(|| Column {
             kind,
             bytes: Vec::new(),
             lens: Vec::new(),
             wide: Vec::new(),
             epoch: 0,
+            codec,
         });
-        column.reset(kind, self.epoch);
+        column.reset(kind, self.epoch, codec);
         self.columns.push(column);
         (self.columns.len() - 1) as u32
     }
 
     /// A state column already holding `count` copies of `state`.
     fn state_column(&mut self, count: u64, state: u8) -> u32 {
-        let column = self.new_column(Kind::State);
+        let column = self.new_column(Kind::State, NONE);
         let count = count as usize;
         self.columns[column as usize].bytes.resize(count, state);
         self.bytes += count;
@@ -392,8 +449,19 @@ impl Shredder {
         (self.sites.len() - 1) as u32
     }
 
-    /// Records a visit of `site` with `shape` and returns its node.
-    fn enter(&mut self, site: u32, shape: Shape) -> u32 {
+    /// The position of `codec` in the block's codecs.
+    fn codec(&mut self, codec: &'static str) -> u32 {
+        let found = self.codecs.iter().position(|&known| same(known, codec));
+        let index = found.unwrap_or_else(|| {
+            self.codecs.push(codec);
+            self.codecs.len() - 1
+        });
+        index as u32
+    }
+
+    /// Records a visit of `site` with `shape` and returns its node. A new
+    /// scalar column is marked with `codec`.
+    fn enter(&mut self, site: u32, shape: Shape, codec: u32) -> u32 {
         let entry = &self.sites[site as usize];
         // The common case: the site's only shape and no state column, which
         // changes nothing but the node's visits.
@@ -414,9 +482,11 @@ impl Shredder {
             Some(alt) => alt,
             None => {
                 // At most 23 shapes exist, so the state byte always holds `alt + 1`.
-                let column = match shape.kind() {
-                    Some(kind) => self.new_column(kind),
-                    None => NONE,
+                let column = match shape {
+                    Shape::Scalar(kind) => self.new_column(kind, codec),
+                    _ => shape
+                        .kind()
+                        .map_or(NONE, |kind| self.new_column(kind, NONE)),
                 };
                 self.nodes.push(Node {
                     shape,
@@ -468,9 +538,16 @@ impl Shredder {
     }
 
     /// The site of a struct field or tuple element in the current visit.
-    fn field(&mut self, node: u32, key: Key) -> Result<u32, SerdeError> {
+    /// `number` gives a new field's number, or [`NONE`] to store its name; a
+    /// numbered field shares the site of another field with its number.
+    fn field(
+        &mut self,
+        node: u32,
+        key: Key,
+        number: impl FnOnce() -> u32,
+    ) -> Result<u32, SerdeError> {
         let children = &self.nodes[node as usize].children;
-        let found = match key {
+        let mut found = match key {
             Key::Index(index) => children.get(index).map(|child| child.site),
             Key::Name(hint, name) => match children.get(hint) {
                 Some(child) if same(&child.name, name) => Some(child.site),
@@ -480,6 +557,16 @@ impl Shredder {
                     .map(|child| child.site),
             },
         };
+        let mut id = NONE;
+        if found.is_none() && matches!(key, Key::Name(..)) {
+            id = number();
+            if id != NONE {
+                found = children
+                    .iter()
+                    .find(|child| child.id == id)
+                    .map(|child| child.site);
+            }
+        }
         let entry = &self.nodes[node as usize];
         let (visits, stamp) = (entry.visits, entry.stamp);
         let site = match found {
@@ -496,6 +583,7 @@ impl Shredder {
                 self.touch_node(node);
                 self.nodes[node as usize].children.push(Child {
                     name: Cow::Borrowed(name),
+                    id,
                     form: Form::Unit,
                     site,
                 });
@@ -530,6 +618,7 @@ impl Shredder {
         self.touch_node(node);
         self.nodes[node as usize].children.push(Child {
             name: Cow::Borrowed(""),
+            id: NONE,
             form: Form::Unit,
             site,
         });
@@ -546,6 +635,7 @@ impl Shredder {
             for site in [keys, values] {
                 self.nodes[node as usize].children.push(Child {
                     name: Cow::Borrowed(""),
+                    id: NONE,
                     form: Form::Unit,
                     site,
                 });
@@ -571,7 +661,7 @@ impl Shredder {
         let index = match found {
             Some(index) => index,
             None => {
-                if children.len() - 2 >= MAX_KEYS || key.len() > usize::from(u16::MAX) {
+                if children.len() - 2 >= MAX_KEYS || key.len() >= usize::from(NUMBERED) {
                     return None;
                 }
                 let site = self.new_site(0);
@@ -579,6 +669,7 @@ impl Shredder {
                 let children = &mut self.nodes[node as usize].children;
                 children.push(Child {
                     name: Cow::Owned(key.into()),
+                    id: NONE,
                     form: Form::Unit,
                     site,
                 });
@@ -601,7 +692,7 @@ impl Shredder {
             if key == 0 {
                 return;
             }
-            column = self.new_column(Kind::Tag);
+            column = self.new_column(Kind::Tag, NONE);
             self.columns[column as usize]
                 .wide
                 .resize(earlier as usize, 0);
@@ -635,6 +726,7 @@ impl Shredder {
         let children = &mut self.nodes[node as usize].children;
         children.push(Child {
             name: Cow::Borrowed(name),
+            id: NONE,
             form,
             site,
         });
@@ -672,9 +764,10 @@ fn same(a: &str, b: &str) -> bool {
     (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || a == b
 }
 
-/// A field or variant name that fits the descriptor's 16-bit length.
+/// A field or variant name that fits the descriptor's 16-bit length, below
+/// the [`NUMBERED`] mark.
 fn checked_name(name: &'static str) -> Result<&'static str, SerdeError> {
-    if name.len() > usize::from(u16::MAX) {
+    if name.len() >= usize::from(NUMBERED) {
         return Err(SerdeError::Unsupported(
             "a field or variant name over 64 KiB",
         ));
@@ -704,11 +797,36 @@ fn column_input(column: &Column) -> Result<Input<'_>, SerdeError> {
     )))
 }
 
+/// What a `#[columns]` marker asks of a field: its number and its codec.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Marker {
+    id: Option<u32>,
+    codec: Option<&'static str>,
+}
+
+/// The marker a newtype name carries: [`MARKER`], then `id=N;` and
+/// `codec=NAME`, each optional, in this order. `None` for any other name.
+fn marker(name: &'static str) -> Option<Marker> {
+    let mut rest = name.strip_prefix(MARKER)?;
+    let mut marker = Marker::default();
+    if let Some(tail) = rest.strip_prefix("id=") {
+        let (digits, tail) = tail.split_once(';').unwrap_or((tail, ""));
+        marker.id = Some(digits.parse().ok()?);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        marker.codec = Some(rest.strip_prefix("codec=")?);
+    }
+    Some(marker)
+}
+
 /// Serializes one value at `site`.
 struct RowSerializer<'s> {
     shredder: &'s mut Shredder,
     site: u32,
     depth: usize,
+    /// The codec new scalar columns are marked with, or [`NONE`].
+    codec: u32,
 }
 
 impl<'s> RowSerializer<'s> {
@@ -716,7 +834,7 @@ impl<'s> RowSerializer<'s> {
         if self.depth > MAX_DEPTH {
             return Err(SerdeError::Unsupported("nesting deeper than 128 levels"));
         }
-        Ok(self.shredder.enter(self.site, shape))
+        Ok(self.shredder.enter(self.site, shape, self.codec))
     }
 
     fn column(&self, node: u32) -> u32 {
@@ -742,6 +860,7 @@ impl<'s> RowSerializer<'s> {
             shredder: self.shredder,
             site,
             depth: self.depth + 1,
+            codec: self.codec,
         }
     }
 
@@ -765,6 +884,7 @@ impl<'s> RowSerializer<'s> {
             next: 0,
             written: 0,
             depth: self.depth + 1,
+            codec: self.codec,
         })
     }
 
@@ -781,6 +901,7 @@ impl<'s> RowSerializer<'s> {
             count: 0,
             value: NONE,
             depth: self.depth + 1,
+            codec: self.codec,
         })
     }
 }
@@ -897,10 +1018,16 @@ impl<'s> ser::Serializer for RowSerializer<'s> {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
-        self,
-        _name: &'static str,
+        mut self,
+        name: &'static str,
         value: &T,
     ) -> Result<(), SerdeError> {
+        if let Some(Marker {
+            codec: Some(codec), ..
+        }) = marker(name)
+        {
+            self.codec = self.shredder.codec(codec);
+        }
         value.serialize(self)
     }
 
@@ -979,6 +1106,7 @@ pub(in crate::framing::serde) struct Elements<'s> {
     /// The site of the value of the key just written, or [`NONE`].
     value: u32,
     depth: usize,
+    codec: u32,
 }
 
 impl Elements<'_> {
@@ -987,6 +1115,7 @@ impl Elements<'_> {
             shredder: self.shredder,
             site,
             depth: self.depth,
+            codec: self.codec,
         })
     }
 
@@ -1054,17 +1183,23 @@ pub(in crate::framing::serde) struct Fields<'s> {
     /// Fields written so far.
     written: usize,
     depth: usize,
+    codec: u32,
 }
 
 impl Fields<'_> {
     fn field<T: Serialize + ?Sized>(&mut self, key: Key, value: &T) -> Result<(), SerdeError> {
         self.next += 1;
-        let site = self.shredder.field(self.node, key)?;
+        // A field seen before is found by its key; only a new one is asked
+        // for its `#[columns]` number.
+        let site = self.shredder.field(self.node, key, || {
+            value.serialize(NumberProbe).unwrap_or(NONE)
+        })?;
         self.written += 1;
         value.serialize(RowSerializer {
             shredder: self.shredder,
             site,
             depth: self.depth,
+            codec: self.codec,
         })
     }
 
@@ -1171,6 +1306,196 @@ impl ser::SerializeStructVariant for Fields<'_> {
 
     fn end(self) -> Result<(), SerdeError> {
         Fields::end(self)
+    }
+}
+
+/// A field value without a `#[columns]` number, found by [`NumberProbe`].
+#[derive(Debug, thiserror::Error)]
+#[error("no field number")]
+struct NoNumber;
+
+impl ser::Error for NoNumber {
+    fn custom<T: ::core::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+/// Reads the number a `#[columns]` marker gives a field value; any other
+/// value stops at its first call.
+struct NumberProbe;
+
+impl ser::Serializer for NumberProbe {
+    type Ok = u32;
+    type Error = NoNumber;
+    type SerializeSeq = Impossible<u32, NoNumber>;
+    type SerializeTuple = Impossible<u32, NoNumber>;
+    type SerializeTupleStruct = Impossible<u32, NoNumber>;
+    type SerializeTupleVariant = Impossible<u32, NoNumber>;
+    type SerializeMap = Impossible<u32, NoNumber>;
+    type SerializeStruct = Impossible<u32, NoNumber>;
+    type SerializeStructVariant = Impossible<u32, NoNumber>;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        _value: &T,
+    ) -> Result<u32, NoNumber> {
+        marker(name).and_then(|marker| marker.id).ok_or(NoNumber)
+    }
+
+    fn collect_str<T: ::core::fmt::Display + ?Sized>(self, _value: &T) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_bool(self, _v: bool) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_i8(self, _v: i8) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_i16(self, _v: i16) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_i32(self, _v: i32) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_i64(self, _v: i64) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_i128(self, _v: i128) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_u8(self, _v: u8) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_u16(self, _v: u16) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_u32(self, _v: u32) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_u64(self, _v: u64) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_u128(self, _v: u128) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_f32(self, _v: f32) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_f64(self, _v: f64) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_char(self, _v: char) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_str(self, _v: &str) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_bytes(self, _v: &[u8]) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_none(self) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_unit(self) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+    ) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<u32, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, NoNumber> {
+        Err(NoNumber)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, NoNumber> {
+        Err(NoNumber)
     }
 }
 
@@ -1367,5 +1692,93 @@ impl ser::Serializer for KeyProbe<'_> {
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, NotName> {
         Err(NotName)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::serde::ser::{Error as _, Serializer};
+
+    use super::*;
+
+    #[test]
+    fn markers_carry_a_number_a_codec_or_both() {
+        assert_eq!(marker("Plain"), None);
+        assert_eq!(
+            marker("\0mopenzl:id=7;codec=zstd"),
+            Some(Marker {
+                id: Some(7),
+                codec: Some("zstd")
+            })
+        );
+        assert_eq!(
+            marker("\0mopenzl:id=7"),
+            Some(Marker {
+                id: Some(7),
+                codec: None
+            })
+        );
+        assert_eq!(
+            marker("\0mopenzl:codec=a;b"),
+            Some(Marker {
+                id: None,
+                codec: Some("a;b")
+            })
+        );
+        assert_eq!(marker("\0mopenzl:id=x"), None);
+        assert_eq!(marker("\0mopenzl:level=3"), None);
+    }
+
+    #[test]
+    fn the_number_probe_reads_only_markers() {
+        let probe = || NumberProbe;
+        assert!(!probe().is_human_readable());
+        assert_eq!(
+            probe()
+                .serialize_newtype_struct("\0mopenzl:id=3", &1u8)
+                .ok(),
+            Some(3)
+        );
+        assert!(
+            probe()
+                .serialize_newtype_struct("\0mopenzl:codec=x", &1u8)
+                .is_err()
+        );
+        assert!(probe().serialize_newtype_struct("Other", &1u8).is_err());
+        assert!(probe().collect_str(&3).is_err());
+        assert!(probe().serialize_bool(true).is_err());
+        assert!(probe().serialize_i8(1).is_err());
+        assert!(probe().serialize_i16(1).is_err());
+        assert!(probe().serialize_i32(1).is_err());
+        assert!(probe().serialize_i64(1).is_err());
+        assert!(probe().serialize_i128(1).is_err());
+        assert!(probe().serialize_u8(1).is_err());
+        assert!(probe().serialize_u16(1).is_err());
+        assert!(probe().serialize_u32(1).is_err());
+        assert!(probe().serialize_u64(1).is_err());
+        assert!(probe().serialize_u128(1).is_err());
+        assert!(probe().serialize_f32(1.0).is_err());
+        assert!(probe().serialize_f64(1.0).is_err());
+        assert!(probe().serialize_char('a').is_err());
+        assert!(probe().serialize_str("a").is_err());
+        assert!(probe().serialize_bytes(b"a").is_err());
+        assert!(probe().serialize_none().is_err());
+        assert!(probe().serialize_some(&1u8).is_err());
+        assert!(probe().serialize_unit().is_err());
+        assert!(probe().serialize_unit_struct("U").is_err());
+        assert!(probe().serialize_unit_variant("E", 0, "V").is_err());
+        assert!(
+            probe()
+                .serialize_newtype_variant("E", 0, "V", &1u8)
+                .is_err()
+        );
+        assert!(probe().serialize_seq(None).is_err());
+        assert!(probe().serialize_tuple(1).is_err());
+        assert!(probe().serialize_tuple_struct("T", 1).is_err());
+        assert!(probe().serialize_tuple_variant("E", 0, "V", 1).is_err());
+        assert!(probe().serialize_map(None).is_err());
+        assert!(probe().serialize_struct("S", 1).is_err());
+        assert!(probe().serialize_struct_variant("E", 0, "V", 1).is_err());
+        assert_eq!(NoNumber::custom("x").to_string(), "no field number");
     }
 }

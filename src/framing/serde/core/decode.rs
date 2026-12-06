@@ -11,7 +11,7 @@ use core::ops::Range;
 use ::serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
 use ::serde::forward_to_deserialize_any;
 
-use super::{Form, Kind, LAYOUT_VERSION, MAX_DEPTH, METADATA_CODE, NONE, ROOT, Shape};
+use super::{Form, Kind, LAYOUT_VERSION, MAX_DEPTH, METADATA_CODE, NONE, NUMBERED, ROOT, Shape};
 use crate::DataType;
 use crate::TypedOutput;
 use crate::framing::DecodedResource;
@@ -199,8 +199,18 @@ impl Schema {
             let start = schema.children.len();
             let mut stable = true;
             for _ in 0..count {
-                let len = usize::from(u16::from_le_bytes(reader.array()?));
-                let name = core::str::from_utf8(reader.take(len)?).map_err(|_| MALFORMED)?;
+                let len = u16::from_le_bytes(reader.array()?);
+                // A numbered struct field reads as `#N`, the alias
+                // `#[columns]` gives the field.
+                let name: Box<str> = if len == NUMBERED {
+                    if shape != Shape::Struct {
+                        return Err(MALFORMED);
+                    }
+                    alloc::format!("#{}", reader.u32()?).into()
+                } else {
+                    let bytes = reader.take(usize::from(len))?;
+                    core::str::from_utf8(bytes).map_err(|_| MALFORMED)?.into()
+                };
                 let form = Form::from_byte(reader.u8()?).ok_or(MALFORMED)?;
                 let site = reader.u32()?;
                 let unit = shape == Shape::Enum && form == Form::Unit;
@@ -224,7 +234,7 @@ impl Schema {
                     }
                 }
                 schema.children.push(Child {
-                    name: name.into(),
+                    name,
                     form,
                     site,
                     only,

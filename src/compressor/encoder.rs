@@ -89,6 +89,12 @@ impl Compressor {
         core::mem::replace(&mut self.graph, graph)
     }
 
+    /// The configured graph, if any.
+    #[cfg(feature = "serde")]
+    pub(crate) const fn graph(&self) -> Option<&CompressorGraph> {
+        self.graph.as_ref()
+    }
+
     fn with_parts(
         config: EncoderConfig,
         retention: RetentionPolicy,

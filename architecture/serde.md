@@ -6,16 +6,22 @@ and stored as resources of a [framed container](framing.md). Each resource
 is one ordinary OpenZL frame with one input per column, compressed with the
 compressor's configured graph (`compress_generic` by default). The column
 layout is mopenzl's own; the frames inside are the reference's frames for
-those inputs.
+those inputs. The `#[columns]` attribute (crate `mopenzl-macros`) gives
+fields a number instead of a name and routes their columns to a graph of
+their own ([Field numbers and codecs](#field-numbers-and-codecs)).
 
 ## Ownership and API
 
 ```mermaid
 graph TD
-    Pub["framing::serde (public): SerdeCompress, SerdeDecompress, BlockSize, SerdeError, RowWriter, RowReader"]
-    Pub --> Core["private framing::serde::core: Kind, Shape, Form"]
-    Core --> Enc["core::encode: Shredder (sites, nodes, columns, journal) + RowSerializer, descriptor writer (compression)"]
+    Pub["framing::serde (public): SerdeCompress, SerdeDecompress, BlockSize, SerdeError, RowWriter, RowReader, columns"]
+    Macro["mopenzl-macros (proc macro): #[columns] expansion in its private core"] -->|re-exported as| Pub
+    Pub --> Private["framing::serde::__private (hidden): column(marker, value, serializer)"]
+    Pub --> Core["private framing::serde::core: Kind, Shape, Form, MARKER, NUMBERED"]
+    Core --> Enc["core::encode: Shredder (sites, nodes, columns, codecs, journal) + RowSerializer, NumberProbe, descriptor writer (compression)"]
+    Core --> Route["core::route: Routes, the routed graph of a block with codecs (compression)"]
     Core --> Dec["core::decode: Schema parser, Block + RowDeserializer (decompression)"]
+    Route --> Graph["graph: CompressorGraph::column_graph, routed + Router (crate-private)"]
     Pub --> FC[FramedCompressor / FramedEncoderSession / FramedWriter]
     Pub --> FD[FramedDecompressor / FramedDecoderSession / FramedReader]
     Enc --> Input["input::Numbers, Records, Strings"]
@@ -36,6 +42,12 @@ framed codecs, so the methods appear after
 | `SerdeDecompress` | `decompress_value::<T>(&[u8]) -> T`: exactly one row | `decompression` |
 | | `decompress_rows::<T>(&[u8]) -> Vec<T>` | `decompression` |
 | | `rows_reader::<R, T>(R: Read) -> RowReader`, an iterator of `Result<T>` | `decompression`, std |
+
+`columns` is an attribute macro re-exported from `mopenzl-macros`, a
+`proc-macro` crate of this workspace that the `serde` feature pulls in. It
+expands to paths under `mopenzl::framing::serde::__private` (or
+`#[columns(crate = "...")]`), a hidden module holding `serde`'s
+`Serialize`/`Serializer` and `column`.
 
 `BlockSize` is a `Copy` newtype over a byte count (`Default` 1 MiB,
 `From<usize>`, `Into<usize>`). `SerdeError` is `#[non_exhaustive]` and
@@ -189,6 +201,102 @@ flags with a `State` column for the field (0 for skipped rows). With
 `compress_value(&rows)` the vector itself is a `Seq` at the root, so its
 length is one more column in front.
 
+## Field numbers and codecs
+
+`#[columns]` runs before `#[derive(Serialize, Deserialize)]` and rewrites
+the fields that carry `#[column(id = N, codec = "graph")]`:
+
+| `#[column]` | Field gets | Effect |
+| --- | --- | --- |
+| `id = N` (named fields only, unique per struct or variant) | `#[serde(alias = "#N")]` and the marker | stored by number; read back as key `#N` |
+| `codec = "graph"` | the marker | its scalar columns are compressed by that graph |
+| either, with `with = "m"` | `deserialize_with = "m::deserialize"`; `m::serialize` runs inside the marker | the field's own format is kept |
+
+The marker is a generated `serialize_with` function,
+`__mopenzl_columns_<item>_<n>`, that calls
+`serializer.serialize_newtype_struct(name, value)` with the name
+`"\0mopenzl:"`, then `id=N` and `codec=NAME` separated by `;`. Every
+serializer but the columnar one passes a newtype through, so JSON and other
+formats see the type as before (and accept the extra alias `#N`). A type
+that does not derive `Serialize` only gets the aliases; a generic type gets
+`#[serde(bound(serialize = "T: Serialize"))]` for the marked field, since
+serde infers no bound for a `serialize_with` field. A marked field cannot be
+skipped or flattened, and a field with its own serializer cannot be marked
+in a generic type (the wrapper type the expansion declares cannot name the
+type's parameters); these, a tuple field number, a repeated number and
+unknown keys are compile errors.
+
+```mermaid
+sequenceDiagram
+    participant D as derived Serialize
+    participant F as Fields (struct visit)
+    participant P as NumberProbe
+    participant S as Shredder
+    participant R as RowSerializer
+    D->>F: serialize_field("at", &value)
+    F->>S: field(node, Name(hint, "at"), number)
+    alt a child keyed "at" exists
+        S-->>F: its site
+    else first visit of "at" in this block
+        S->>P: value.serialize(NumberProbe)
+        P-->>S: N from "\0mopenzl:id=N...", or no number
+        S->>S: reuse the child numbered N, or add child {name "at", id N}
+        S-->>F: site
+    end
+    F->>R: value.serialize(RowSerializer at site, codec)
+    R->>R: serialize_newtype_struct("\0mopenzl:...codec=g") sets codec = Shredder::codec("g")
+    R->>S: enter(site, Scalar(kind), codec): a new scalar column remembers the codec
+```
+
+**Numbers.** The probe stops at the value's first serializer call, so a
+field without a marker costs one failed call, once per field per block: a
+field is found by its key name afterwards, and only a key missing from the
+node is probed. A numbered child keeps its key name for those lookups and
+writes `u16::MAX` and its number instead of the name in the descriptor
+([Descriptor](#descriptor)). The decoder names it `#N`, which the field
+accepts through its alias, so numbered structs are read by derived types in
+every path, including untagged and internally tagged enums,
+`#[serde(flatten)]` and `deserialize_any` (`serde_json::Value` sees `"#N"`
+keys). Fields stored by name still match by name, so adding numbers to a
+type keeps reading its earlier rows, and a renamed field keeps reading by
+its number. Struct names never carry markers.
+
+**Codecs.** The codec applies to the scalar columns created below the
+marked field (numbers, strings, bytes, at any depth), not to lengths,
+presence flags, variant positions, map keys columns or states. A column
+keeps the codec of the visit that created it. `Shredder::codecs` lists the
+block's codecs in first-use order and is truncated by a failed row like the
+rest of the journal. `flush` tags each marked column's input with integer
+metadata `CODEC_SLOT` = `k + 1` for codec `k` (the metadata is not written
+to the frame) and hands `Emitted { descriptor, inputs, codecs, columns }` to
+the caller.
+
+```mermaid
+flowchart TD
+    B["queue_block: Emitted"] --> E{"block.codecs empty?"}
+    E -- yes --> N["resource graph: None (the compressor's own graph; frame unchanged)"]
+    E -- no --> C{"same codecs as the cached graph?"}
+    C -- no --> L["column_graph(name) on the compressor's graph: newest custom graph of that name, else standard graph (with or without !zl.)"]
+    L --> M{"found and single-input?"}
+    M -- no --> X["SerdeError::Codec"]
+    M -- yes --> G["CompressorGraph::routed: registry copy (new owner if standard), start = Router"]
+    C -- yes --> T
+    G --> T{"every marked column: graph accepts its type, or serial with conversion"}
+    T -- no --> X
+    T -- yes --> Q["resource graph: Some(routed)"]
+```
+
+The router is a crate-private function graph: an input with slot `k` goes
+alone to its graph; one the graph does not accept as is is first turned
+into serial bytes (`convert_num_to_serial_le`, `convert_struct_to_serial`,
+or `separate_string_components`, whose lengths join the rest), which needs
+the `conversion` codec feature. All other inputs go together, with the
+original runtime parameters, to the compressor's start graph, which is
+exactly what that graph receives without codecs. `Routes` caches the routed
+graph while consecutive blocks use the same codec list, and `RowWriter`
+keeps one `Routes` for its stream. Frames record their codecs, so the
+decoder needs nothing; the C library decodes them (tested).
+
 ## Encoding
 
 ```mermaid
@@ -271,7 +379,7 @@ little-endian:
 | 4 | site count (site 0 is the root) |
 | 4 | node count |
 | per site | state column (`u32::MAX` for none), node count (1 byte), node ids (4 each) |
-| per node | shape code (1), scalar kind (1), column (4, `u32::MAX` for none), for maps only the key column (4, `u32::MAX` for none), child count (4), then per child: name length (2), UTF-8 name, form (1: unit, newtype, tuple, struct), site (4, `u32::MAX` for unit variants) |
+| per node | shape code (1), scalar kind (1), column (4, `u32::MAX` for none), for maps only the key column (4, `u32::MAX` for none), child count (4), then per child: name length (2) and UTF-8 name, or `u16::MAX` and a field number (4) for a numbered struct field; form (1: unit, newtype, tuple, struct), site (4, `u32::MAX` for unit variants) |
 
 The parser checks, before allocating anything larger than the descriptor:
 every column has exactly one owner (a node of its kind or a site's state)
@@ -281,7 +389,9 @@ is a tree no larger than the descriptor; a site without a state column has
 at most one node; children fit their shape (none for scalars and units, one
 for options and sequences, none or at least two for maps); forms other
 than unit appear only
-in enums, and unit variants have no site; no bytes are left over.
+in enums, and unit variants have no site; field numbers appear only in
+structs; no bytes are left over. A numbered child is named `#N` in the
+parsed schema, so the rest of the decoder handles it as a name.
 
 ## Decoding
 
@@ -360,14 +470,16 @@ transport error, which may be retried.
   elements (`Vec<()>`) or a wide forged struct cannot spin. Legitimate data
   hits the byte limit first except for zero-sized values.
 * **Depth.** Both sides refuse nesting deeper than 128 levels.
-* **Names** are at most 65535 bytes; **strings** at most `u32::MAX` bytes
-  (the frame's string lengths).
+* **Names** are at most 65534 bytes (65535 marks a field number);
+  **strings** at most `u32::MAX` bytes (the frame's string lengths).
 * **Schema size.** The reachable schema is a tree of at most the
   descriptor's size, and each struct visit costs its field count, so a
   forged descriptor cannot multiply work.
 * **Byte identity.** For the same columns, each resource's frame equals the
   reference's `ZL_CCtx_compress` with `compress_generic`; the
-  `framed_serde` test and benchmark check this.
+  `framed_serde` test and benchmark check this. A block with codec columns
+  uses the routed graph, which the reference's default graph does not
+  express; its frames are checked by decoding them with the C library.
 
 ## Errors
 
@@ -380,6 +492,7 @@ transport error, which may be retried.
 | `Layout` | descriptor, column type, stored value, consumption or access-order mismatch on decode |
 | `Limit` | the element budget |
 | `ValueCount` | `decompress_value` on a container without exactly one row |
+| `Codec` | a `#[column(codec)]` the compressor has no graph of, one taking several inputs, or one that does not take a column's type |
 | `Framed` | container, codec or transport failure, with its source |
 
 ## Measurements
@@ -423,5 +536,9 @@ UTF-8 validation and allocation of `String` fields.
   reaches, and are limited to 128 levels.
 * **Zero-copy reads.** Rows are `DeserializeOwned`; borrowed `&str` fields
   cannot point into decoded columns.
-* **Graph choice.** Resources use the compressor's configured graph for all
-  columns; there is no per-column graph selection yet.
+* **Codecs per column.** A codec graph receives one column at a time; a
+  graph over several columns (for example clustering a field's columns
+  together) cannot be named by `#[column]`. Codecs are given by name only;
+  their parameters come from the graph registered under that name.
+* **What can be numbered.** Named fields of structs and struct variants
+  take numbers; enum variants and tuple fields keep names and positions.

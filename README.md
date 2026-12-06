@@ -220,6 +220,52 @@ tagged enums, `#[serde(flatten)]` and `serde_json::Value` round-trip. JSON
 objects and string-keyed maps get one set of columns per key. See
 [store serde values][serde-guide] and the [columnar layout][serde-layout].
 
+### Field numbers and per-field codecs
+
+`#[columns]` tunes a type for the format without changing how other formats
+see it. `#[column(id = N)]` stores a field by number, like protobuf: blocks
+carry no field name, and renaming the field keeps old data readable.
+`#[column(codec = "graph")]` compresses that field's columns with a graph of
+your choice: a standard one (`"zstd"`, `"field_lz"`, `"store"`, ...) or one
+you register under a name with `GraphParams::with_name` in the compressor's
+graph. The rest of the row keeps the default graph, and the decoder needs no
+configuration.
+
+<!-- cfg: feature = "serde" -->
+```rust
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress, columns};
+use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+use serde::{Deserialize, Serialize};
+
+#[columns]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Reading {
+    #[column(id = 1, codec = "field_lz")]
+    sensor: u32,
+    #[column(id = 2)]
+    celsius: f32,
+    #[column(id = 3, codec = "zstd")]
+    note: String,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let readings: Vec<Reading> = (0..5_000u32)
+        .map(|i| Reading {
+            sensor: i % 16,
+            celsius: 20.0 + (i % 10) as f32 * 0.5,
+            note: format!("calibrated batch {}", i / 1000),
+        })
+        .collect();
+    let container = FramedCompressor::new(Default::default())?
+        .compress_rows(&readings, BlockSize::default())?;
+    let restored: Vec<Reading> =
+        FramedDecompressor::new(Default::default())?.decompress_rows(&container)?;
+    assert_eq!(restored, readings);
+    // serde_json and every other format still see `sensor`, `celsius`, `note`.
+    Ok(())
+}
+```
+
 ## Build your own graph
 
 A frame records the codecs that produced it, not the graph, so any graph decodes

@@ -19,6 +19,8 @@
 pub(super) mod decode;
 #[cfg(feature = "compression")]
 pub(super) mod encode;
+#[cfg(feature = "compression")]
+pub(super) mod route;
 
 use crate::DataType;
 
@@ -33,6 +35,16 @@ pub(super) const MAX_DEPTH: usize = 128;
 /// create a column per identifier.
 #[cfg(feature = "compression")]
 pub(super) const MAX_KEYS: usize = 256;
+/// The prefix of the newtype names `#[columns]` wraps marked fields in; the
+/// encoder reads a field's number and codec from the rest of the name.
+#[cfg(feature = "compression")]
+pub(super) const MARKER: &str = "\0mopenzl:";
+/// A child name length that announces a field number in its place.
+pub(super) const NUMBERED: u16 = u16::MAX;
+/// The integer metadata of a column input that names its codec: `k + 1`
+/// for the block's `k`-th codec.
+#[cfg(feature = "compression")]
+pub(super) const CODEC_SLOT: i32 = 0x6d7a_6c63;
 /// A missing column, site or node.
 pub(super) const NONE: u32 = u32::MAX;
 /// The site every row is written at.

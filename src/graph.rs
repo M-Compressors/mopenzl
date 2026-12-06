@@ -2577,3 +2577,142 @@ impl From<StandardGraph> for CompressorGraph {
         Self::standard(start)
     }
 }
+
+/// What a serde column codec resolves to in a compressor's graphs.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnGraph {
+    pub(crate) id: reg::GraphId,
+    /// The types the graph's first input accepts.
+    pub(crate) accepts: TypeSet,
+    /// Whether the graph takes one input, as a column is.
+    pub(crate) single: bool,
+}
+
+#[cfg(feature = "serde")]
+impl ColumnGraph {
+    /// Whether the graph can compress a column of type `ty`: it accepts the
+    /// type, or accepts serial data and the `conversion` codecs can turn the
+    /// column into bytes (numbers and records as little-endian bytes,
+    /// strings as their contents).
+    pub(crate) const fn takes(&self, ty: DataType) -> bool {
+        self.accepts.contains(ty)
+            || (cfg!(feature = "conversion") && self.accepts.contains(DataType::Serial))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl CompressorGraph {
+    /// The graph called `name`: the most recently registered graph of that
+    /// name, else the standard graph of that name, with or without its
+    /// `!zl.` prefix.
+    pub(crate) fn column_graph(&self, name: &str) -> Option<ColumnGraph> {
+        let registry = &*self.0;
+        let custom = registry
+            .graphs
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, def)| def.name == name)
+            .map(|(index, _)| reg::GraphId {
+                index: reg::FIRST_CUSTOM_GRAPH + index as u32,
+                owner: registry.owner,
+            });
+        let id = custom.or_else(|| {
+            let standard = name.strip_prefix("!zl.").unwrap_or(name);
+            reg::graphs::STANDARD_GRAPHS
+                .iter()
+                .position(|def| {
+                    !matches!(def.kind, GraphKind::Illegal)
+                        && def.name.strip_prefix("!zl.") == Some(standard)
+                })
+                .map(|index| reg::GraphId::std(index as u32))
+        })?;
+        let def = registry.graph(id).ok()?;
+        Some(ColumnGraph {
+            id,
+            accepts: TypeSet(def.port_mask(0)),
+            single: def.inputs.len() == 1,
+        })
+    }
+
+    /// A copy that starts at a router: every input whose integer metadata
+    /// `slot` is `k >= 1` goes alone to `routes[k - 1]`, and the other inputs
+    /// go together to this graph's start, with its runtime parameters. An
+    /// input of a type its route does not accept is converted to serial
+    /// first ([`ColumnGraph::takes`]); a string's lengths join the others.
+    pub(crate) fn routed(&self, slot: i32, routes: Vec<ColumnGraph>) -> Self {
+        let mut registry = (*self.0).clone();
+        if registry.owner == 0 {
+            registry.owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed).max(1);
+        }
+        let router = Router {
+            slot,
+            routes,
+            start: registry.start,
+            params: registry.start_params.take(),
+        };
+        registry.start = registry.add_graph(GraphDef {
+            name: Cow::Borrowed("!mopenzl.serde_columns"),
+            kind: GraphKind::Function(Callback::Shared(Arc::new(router))),
+            inputs: Cow::Borrowed(&[TypeSet::ANY.0]),
+            last_variable: true,
+            custom_graphs: Cow::Borrowed(&[]),
+            custom_nodes: Cow::Borrowed(&[]),
+            params: CoreParams::default(),
+        });
+        Self(Arc::new(registry))
+    }
+}
+
+/// The start graph of [`CompressorGraph::routed`].
+#[cfg(feature = "serde")]
+struct Router {
+    slot: i32,
+    routes: Vec<ColumnGraph>,
+    start: reg::GraphId,
+    params: Option<RuntimeParams>,
+}
+
+#[cfg(feature = "serde")]
+impl reg::GraphFn for Router {
+    fn run(&self, cx: &mut GraphCx<'_, '_, '_>, inputs: &[CoreEdge]) -> Result<(), ExecError> {
+        use crate::compressor::core::data::Type;
+        // `convert_struct_to_serial`, `convert_num_to_serial_le` and
+        // `separate_string_components`.
+        const STRUCT_TO_SERIAL: reg::NodeId = reg::NodeId::std(10);
+        const NUM_TO_SERIAL: reg::NodeId = reg::NodeId::std(12);
+        const SEPARATE_STRING: reg::NodeId = reg::NodeId::std(26);
+
+        let mut rest = Vec::with_capacity(inputs.len());
+        for &edge in inputs {
+            let route = cx
+                .int_metadata(edge, self.slot)?
+                .and_then(|slot| usize::try_from(slot).ok()?.checked_sub(1))
+                .and_then(|index| self.routes.get(index));
+            let Some(route) = route else {
+                rest.push(edge);
+                continue;
+            };
+            let ty = cx.data(edge)?.ty();
+            if route.accepts.0 & type_mask(ty) != 0 {
+                cx.set_destination(&[edge], route.id, None)?;
+                continue;
+            }
+            let node = match ty {
+                Type::Numeric => NUM_TO_SERIAL,
+                Type::Struct => STRUCT_TO_SERIAL,
+                Type::String => SEPARATE_STRING,
+                Type::Serial => return Err(ExecError::SuccessorInputs),
+            };
+            let outputs = cx.run_node(node, &[edge], None)?;
+            let (bytes, lengths) = outputs.split_first().ok_or(ExecError::SuccessorInputs)?;
+            cx.set_destination(&[*bytes], route.id, None)?;
+            rest.extend_from_slice(lengths);
+        }
+        if rest.is_empty() {
+            return Ok(());
+        }
+        cx.set_destination(&rest, self.start, self.params.clone())
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "mopenzl-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The #[columns] attribute of mopenzl's columnar serde format: field numbers and per-field codecs"
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/mopenzl"
+readme = "README.md"
+keywords = ["openzl", "compression", "serde"]
+categories = ["compression", "encoding"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = "3.0.10"

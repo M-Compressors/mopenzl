@@ -1,12 +1,12 @@
 [package]
 name = "mopenzl"
-version = "0.2.10"
-edition = "2024"
-rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "OpenZL compression and decompression in safe Rust, byte-identical to Meta's reference library, plus a columnar compressed serde format for any Rust type"
-repository = "https://github.com/M-Compressors/mopenzl"
-homepage = "https://m-compressors.github.io/mopenzl/"
+repository.workspace = true
+homepage.workspace = true
 documentation = "https://docs.rs/mopenzl"
 readme = "README.md"
 keywords = ["openzl", "compression", "zstd", "serde", "simd"]
@@ -21,6 +21,7 @@ exclude = [
     "book-theme/**",
     "fuzz/**",
     "hotpath/**",
+    "mopenzl-macros/**",
     "openzl-ffi/**",
     "scripts/**",
     "target/**",
@@ -65,6 +66,11 @@ optional = true
 default-features = false
 features = ["alloc"]
 
+# The `#[columns]` attribute of the `serde` layer (`framing::serde::columns`).
+[dependencies.mopenzl-macros]
+workspace = true
+optional = true
+
 # Profiling instrumentation only. Optional so an ordinary dependant never pulls
 # the proc-macro crate into its tree; every anchor in `src/` is written as
 # `#[cfg_attr(all(feature = "hotpath", not(feature = "no_std")), hotpath::measure)]`.
@@ -99,7 +105,7 @@ version = "0.33.1"
 features = ["criterion-0-8"]
 
 [dev-dependencies.openzl-ffi]
-path = "openzl-ffi"
+workspace = true
 
 # Decoder unit tests build raw Zstandard frames in every feature profile.
 [dev-dependencies.mzstd]
@@ -113,7 +119,7 @@ default = ["std", "compression", "decompression", "all-codecs"]
 framed = []
 # Columnar compression of `serde` values into framed containers
 # (`framing::serde`); implies `framed`.
-serde = ["framed", "dep:serde"]
+serde = ["framed", "dep:serde", "dep:mopenzl-macros"]
 # Independently selectable public codecs and their private implementations.
 compression = ["dep:borrowed-buf", "dep:fearless_simd", "dep:thiserror", "mzstd?/compression"]
 decompression = ["dep:borrowed-buf", "dep:fearless_simd", "dep:thiserror", "mzstd?/decompression"]
@@ -246,11 +252,29 @@ hotpath-callgrind = ["hotpath", "hotpath/hotpath-callgrind"]
 hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 
 [workspace]
-members = ["openzl-ffi"]
+members = ["openzl-ffi", "mopenzl-macros"]
 # The fuzz packages pull in AFL's and libFuzzer's runtimes; keeping them out of
 # the workspace leaves `cargo test` and `cargo clippy` unaffected by them.
 exclude = ["fuzz/afl", "fuzz/libfuzzer"]
 resolver = "3"
+
+# One release version for every crate of the workspace; bump it here.
+[workspace.package]
+version = "0.2.10"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/M-Compressors/mopenzl"
+homepage = "https://m-compressors.github.io/mopenzl/"
+
+# Workspace crates as dependencies. `mopenzl-macros` is published with
+# `mopenzl` and must carry the same version.
+[workspace.dependencies.mopenzl-macros]
+version = "=0.2.10"
+path = "mopenzl-macros"
+
+[workspace.dependencies.openzl-ffi]
+path = "openzl-ffi"
 
 [[bench]]
 name = "compress"

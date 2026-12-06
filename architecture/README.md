@@ -34,6 +34,7 @@ graph TD
     Framed --> FCore["private framing::core: resource assembly, units, directory"]
     Framed --> Serde["framing::serde: columnar serde rows (serde feature)"]
     Serde --> SCore["private framing::serde::core: sites and nodes, shredder, schema-driven row deserializer"]
+    Macros["mopenzl-macros: #[columns] (field numbers, column codecs)"] --> Serde
     SCore --> Framed
     FCore --> Encode
     FCore --> Decode
@@ -145,7 +146,7 @@ The opt-in `framed` container around ordinary frames.
 | Specification | Scope |
 | --- | --- |
 | [Framed containers](framing.md) | Opt-in graph-per-resource containers, typed frames, metadata, bounded native sessions, transport retries, checked seek directories and detached `FramedIndex` reads. |
-| [Columnar serde layer](serde.md) | `serde` feature: `Serialize` values and row streams shredded into one typed column per place and shape, state columns for skipped fields and changing shapes, maps with string keys stored as records, named schema in each block's descriptor, `deserialize_any`, rollback on failed rows and decode limits. |
+| [Columnar serde layer](serde.md) | `serde` feature: `Serialize` values and row streams shredded into one typed column per place and shape, state columns for skipped fields and changing shapes, maps with string keys stored as records, named schema in each block's descriptor, `deserialize_any`, `#[columns]` field numbers and per-column codec graphs (routed start graph), rollback on failed rows and decode limits. |
 
 ## Development tools
 

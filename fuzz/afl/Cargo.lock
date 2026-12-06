@@ -71,6 +71,7 @@ version = "0.2.10"
 dependencies = [
  "borrowed-buf",
  "fearless_simd",
+ "mopenzl-macros",
  "mzstd",
  "serde",
  "thiserror",
@@ -84,6 +85,15 @@ dependencies = [
  "mopenzl",
  "openzl-ffi",
  "serde",
+]
+
+[[package]]
+name = "mopenzl-macros"
+version = "0.2.10"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]
@@ -101,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "openzl-ffi"
-version = "0.1.0"
+version = "0.2.10"
 dependencies = [
  "cc",
 ]

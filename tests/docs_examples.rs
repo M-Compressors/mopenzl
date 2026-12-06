@@ -116,9 +116,51 @@ mod readme_3 {
 }
 
 /// Example 4 of `README.md`.
-#[cfg(feature = "all-codecs")]
+#[cfg(feature = "serde")]
 #[rustfmt::skip]
 mod readme_4 {
+    use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress, columns};
+    use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+    use serde::{Deserialize, Serialize};
+
+    #[columns]
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Reading {
+        #[column(id = 1, codec = "field_lz")]
+        sensor: u32,
+        #[column(id = 2)]
+        celsius: f32,
+        #[column(id = 3, codec = "zstd")]
+        note: String,
+    }
+
+    fn main() -> Result<(), Box<dyn std::error::Error>> {
+        let readings: Vec<Reading> = (0..5_000u32)
+            .map(|i| Reading {
+                sensor: i % 16,
+                celsius: 20.0 + (i % 10) as f32 * 0.5,
+                note: format!("calibrated batch {}", i / 1000),
+            })
+            .collect();
+        let container = FramedCompressor::new(Default::default())?
+            .compress_rows(&readings, BlockSize::default())?;
+        let restored: Vec<Reading> =
+            FramedDecompressor::new(Default::default())?.decompress_rows(&container)?;
+        assert_eq!(restored, readings);
+        // serde_json and every other format still see `sensor`, `celsius`, `note`.
+        Ok(())
+    }
+
+    #[test]
+    fn runs() {
+        main().unwrap();
+    }
+}
+
+/// Example 5 of `README.md`.
+#[cfg(feature = "all-codecs")]
+#[rustfmt::skip]
+mod readme_5 {
     use mopenzl::graph::{GraphBuilder, StandardGraph, StandardNode};
     use mopenzl::{Compressor, Decompressor, EncoderConfig};
 
