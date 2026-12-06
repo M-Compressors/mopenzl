@@ -52,7 +52,7 @@ jobs:
           for features in std,compression std,decompression no_std,compression,decompression; do
             cargo doc -p mopenzl --no-deps --no-default-features --features "$features" --locked
           done
-      - run: cargo package -p mopenzl --allow-dirty --locked
+      - run: cargo package --workspace --exclude openzl-ffi --allow-dirty --locked
 
   features:
     name: public API of every codec and std combination
