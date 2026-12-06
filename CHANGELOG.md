@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [v0.2.9](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.9) - 2026-12-06
 
 ### Changes
 
