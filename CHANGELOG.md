@@ -58,8 +58,8 @@
   edition, minimum Rust, license and links that `mopenzl`, `mopenzl-macros`
   and `openzl-ffi` inherit (`openzl-ffi` moves from 0.1.0 to the crate
   version), and `[workspace.dependencies]` pins `mopenzl-macros` to the same
-  exact version. The release workflow publishes `mopenzl-macros` before
-  `mopenzl`, skipping it when that version is already on crates.io.
+  exact version. The release workflow publishes both crates with
+  `cargo publish --workspace`.
 - README, crate documentation and the book introduce the `serde` feature as a
   compressed serialization format for any Rust type, with examples and the
   measured ratios; `serde` is a crate keyword.
