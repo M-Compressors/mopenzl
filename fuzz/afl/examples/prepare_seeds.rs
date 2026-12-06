@@ -349,6 +349,20 @@ fn main() {
     write(&framed_dir, "empty", &empty);
     commit_seed("framed_decode", "empty", &empty);
 
+    // `serde_roundtrip` builds rows from its input; the containers it writes
+    // for the same payloads seed `serde_decode`.
+    let serde_dir = root.join("serde");
+    fs::create_dir_all(&serde_dir).expect("serde seed directory");
+    for (name, payload) in &payloads {
+        let input = &payload[..payload.len().min(2048)];
+        let container = mopenzl_afl::serde_targets::container_of(input);
+        write(&serde_dir, name, &container);
+        if container.len() <= 8192 {
+            commit_seed("serde_decode", name, &container);
+            commit_seed("serde_roundtrip", name, input);
+        }
+    }
+
     // `decompress_typed_into` reads a control byte and length-prefixed
     // frames: each seed decodes a typed frame and the next one (another
     // shape) into one reused vector, starting with five stale outputs and

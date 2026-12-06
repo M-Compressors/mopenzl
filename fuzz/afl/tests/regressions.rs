@@ -48,6 +48,19 @@ fn framed_roundtrip() {
 }
 
 #[test]
+fn serde_decode() {
+    replay("serde_decode", mopenzl_afl::serde_targets::serde_decode);
+}
+
+#[test]
+fn serde_roundtrip() {
+    replay(
+        "serde_roundtrip",
+        mopenzl_afl::serde_targets::serde_roundtrip,
+    );
+}
+
+#[test]
 fn decompress() {
     replay("decompress", mopenzl_afl::targets::decompress);
 }
@@ -152,6 +165,8 @@ fn replays_corpora_named_by_the_environment() {
         let body: fn(&[u8]) = match target {
             "framed_decode" => mopenzl_afl::framed_targets::framed_decode,
             "framed_roundtrip" => mopenzl_afl::framed_targets::framed_roundtrip,
+            "serde_decode" => mopenzl_afl::serde_targets::serde_decode,
+            "serde_roundtrip" => mopenzl_afl::serde_targets::serde_roundtrip,
             "decompress" => mopenzl_afl::targets::decompress,
             "roundtrip" => mopenzl_afl::targets::roundtrip,
             "parallel" => mopenzl_afl::targets::parallel,

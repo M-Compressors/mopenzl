@@ -32,7 +32,7 @@ assert "experimental" not in features_table, "add the experimental probes to thi
 # feature must be listed here so its absence is checked too.
 CODECS = sorted(features_table["all-codecs"])
 assert {"zstd", "custom-codec"} <= set(CODECS), CODECS
-known = {"default", "std", "no_std", "compression", "decompression", "all-codecs", "framed", *CODECS}
+known = {"default", "std", "no_std", "compression", "decompression", "all-codecs", "framed", "serde", *CODECS}
 unknown = {
     name for name in features_table
     if name not in known and not name.startswith("hotpath")
@@ -51,9 +51,12 @@ if "[patch.crates-io]" in root_manifest:
         patch_lines.append(line)
     patch_table = "[patch.crates-io]\n" + "\n".join(patch_lines) + "\n"
 
-for mode, compression, decompression, codecs, framed in product(
-    ["", "std", "no_std"], [False, True], [False, True], [False, True], [False, True]
+for mode, compression, decompression, codecs, framed, serde in product(
+    ["", "std", "no_std"], [False, True], [False, True], [False, True], [False, True],
+    [False, True],
 ):
+    if serde and not framed:
+        continue  # `serde` implies `framed`; the `framed` run covers it.
     if not mode and (compression or decompression):
         continue  # Active codecs need a math provider; empty builds need neither.
     if codecs and not (compression or decompression):
@@ -66,6 +69,8 @@ for mode, compression, decompression, codecs, framed in product(
         features += CODECS
     if framed:
         features.append("framed")
+    if serde:
+        features.append("serde")
     (consumer / "Cargo.toml").write_text(f'''[package]
 name = "codec-feature-consumer"
 version = "0.0.0"
@@ -183,6 +188,16 @@ features = {json.dumps(features)}
         "framing::FramedReader": framed and with_std and decompression,
         "framing::FramedSeekReader": framed and with_std and decompression,
         "framing::FramedIndex": framed and with_std and decompression,
+    })
+    # The serde layer follows framing, each direction, and std for its
+    # transport adapters.
+    for item in ["", "BlockSize", "SerdeError"]:
+        probes["framing::serde" + (f"::{item}" if item else "")] = serde and either
+    probes.update({
+        "framing::serde::SerdeCompress": serde and compression,
+        "framing::serde::SerdeDecompress": serde and decompression,
+        "framing::serde::RowWriter": serde and with_std and compression,
+        "framing::serde::RowReader": serde and with_std and decompression,
     })
     for item, expected in probes.items():
         source = "#![no_std]\n" if mode == "no_std" else ""

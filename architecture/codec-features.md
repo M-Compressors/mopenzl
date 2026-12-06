@@ -25,6 +25,12 @@ sequential readers and seek readers; alloc-only builds keep one-shot and native
 sessions. `framed` alone enables no dependencies or public modules and is not
 in `default` or `all-codecs`. See [framed containers](framing.md).
 
+`serde` implies `framed` and adds the optional `serde` dependency (`alloc`;
+`std` also enables `serde/std`). With a direction it exposes
+`framing::serde`: `BlockSize`, `SerdeError` and, per direction, the
+`SerdeCompress` or `SerdeDecompress` extension trait; std adds `RowWriter`
+and `RowReader`. See [columnar serde layer](serde.md).
+
 - `compression` exposes `compressor`, `graph`, `input` and the root re-exports;
   `decompression` exposes `decompressor` and its re-exports; `dict` exists with
   either direction. `Backend`, `RetentionPolicy`, `FormatVersion` and `DataType`

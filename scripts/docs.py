@@ -332,8 +332,9 @@ def test_examples():
     (package / "Cargo.toml").write_text(
         '[package]\nname = "mopenzl-book-examples"\nversion = "0.0.0"\n'
         'edition = "2024"\npublish = false\n[workspace]\n[dependencies]\n'
-        f'mopenzl = {{ path = {json.dumps(str(ROOT))}, features = ["framed"] }}\n'
+        f'mopenzl = {{ path = {json.dumps(str(ROOT))}, features = ["serde"] }}\n'
         'rayon = "1.12"\n'
+        'serde = { version = "1", features = ["derive"] }\n'
     )
     names = []
     for page in RECIPES:

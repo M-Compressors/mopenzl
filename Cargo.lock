@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "mopenzl"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "borrowed-buf",
  "criterion",
@@ -740,6 +740,8 @@ dependencies = [
  "libm",
  "mzstd",
  "openzl-ffi",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

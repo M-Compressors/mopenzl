@@ -1,6 +1,6 @@
 [package]
 name = "mopenzl"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -58,6 +58,13 @@ version = "2"
 optional = true
 default-features = false
 
+# The columnar `serde` layer over framed containers (`framing::serde`).
+[dependencies.serde]
+version = "1.0.228"
+optional = true
+default-features = false
+features = ["alloc"]
+
 # Profiling instrumentation only. Optional so an ordinary dependant never pulls
 # the proc-macro crate into its tree; every anchor in `src/` is written as
 # `#[cfg_attr(all(feature = "hotpath", not(feature = "no_std")), hotpath::measure)]`.
@@ -73,6 +80,15 @@ tempfile = "3.27"
 version = "1"
 default-features = false
 features = ["force_support_fallback", "std"]
+
+# Derived test types for the `serde` layer.
+[dev-dependencies.serde]
+version = "1.0.228"
+features = ["derive"]
+
+# Self-describing values (`serde_json::Value`) for the `serde` layer tests.
+[dev-dependencies.serde_json]
+version = "1.0.154"
 
 [dev-dependencies.criterion]
 version = "0.8"
@@ -95,6 +111,9 @@ features = ["compression", "decompression", "std"]
 default = ["std", "compression", "decompression", "all-codecs"]
 # Opt-in resource containers of independent OpenZL frames, with a seek index.
 framed = []
+# Columnar compression of `serde` values into framed containers
+# (`framing::serde`); implies `framed`.
+serde = ["framed", "dep:serde"]
 # Independently selectable public codecs and their private implementations.
 compression = ["dep:borrowed-buf", "dep:fearless_simd", "dep:thiserror", "mzstd?/compression"]
 decompression = ["dep:borrowed-buf", "dep:fearless_simd", "dep:thiserror", "mzstd?/decompression"]
@@ -212,7 +231,7 @@ transpose = []
 zigzag = []
 # Standard library support: `std::io` adapters, `std::error::Error` and
 # runtime SIMD detection.
-std = ["fearless_simd?/std", "thiserror?/std", "mzstd?/std"]
+std = ["fearless_simd?/std", "thiserror?/std", "mzstd?/std", "serde?/std"]
 # Opt-in alloc-backed support; overrides std-only APIs and instrumentation.
 # Disable default features too when targeting a platform without std.
 no_std = ["fearless_simd?/libm", "mzstd?/no_std", "dep:libm"]
@@ -265,6 +284,11 @@ required-features = ["compression", "decompression"]
 name = "framed"
 harness = false
 required-features = ["framed", "compression", "decompression"]
+
+[[bench]]
+name = "framed_serde"
+harness = false
+required-features = ["serde", "compression", "decompression"]
 
 [[example]]
 name = "parallel"

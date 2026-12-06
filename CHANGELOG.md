@@ -1,5 +1,41 @@
 # Changelog
 
+## [v0.2.10](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.10) - 2026-12-06
+
+### Changes
+
+- New opt-in `serde` feature (implies `framed`): `framing::serde` stores
+  `serde` values and row streams in framed containers, column by column.
+  Importing the sealed `SerdeCompress` and `SerdeDecompress` traits adds
+  `compress_value`, `compress_rows` and `rows_writer` to `FramedCompressor`
+  and `decompress_value`, `decompress_rows` and `rows_reader` to
+  `FramedDecompressor`. Every site of a value (a struct field, a sequence's
+  elements, an enum's variant index, an `Option`'s flag) becomes one typed
+  input: numbers numeric, strings and bytes string, `u128`/`i128` 16-byte
+  struct; lengths and variant indices are narrowed per block. Rows are cut
+  into blocks of about `BlockSize` raw bytes (1 MiB by default), one
+  self-contained resource each, with a layout descriptor in metadata `SD`.
+  Each resource's frame equals the reference's `compress_generic` frame of
+  the same columns. The descriptor stores the block's schema (field and
+  variant names, the kind of every column), so the format describes itself:
+  fields are matched by name, a place may change shape between visits (a
+  one-byte state column records which shape, or that a field was skipped),
+  and `deserialize_any` reports the stored value. `skip_serializing_if`,
+  `#[serde(skip)]`, added and removed fields, untagged, internally and
+  adjacently tagged enums, `flatten` and `serde_json::Value` round-trip, and
+  numbers convert as serde's visitors allow (widening yes, lossy or
+  float/integer reinterpretation no). Maps whose keys are names (strings,
+  unit variants, newtypes of them) are stored as records: each distinct key
+  gets its own columns, and a key column keeps entry order and repeats; a
+  map names at most 256 keys per block and stores the rest as values. On
+  100k JSON log lines as `serde_json::Value` the container is 15.12x smaller
+  than the JSON text (8.76x for the text through serial OpenZL; 9.92x with
+  keys stored as values). On `benches/framed_serde.rs` the
+  container is 9.51x smaller than 100k structured log rows in a row-major
+  layout (5.69x for that layout through serial OpenZL) and 11.50x for 200k
+  numeric samples (3.96x). Rows decode at 350-650 MiB/s of row-major size;
+  the columns themselves decode at C speed and rebuilding rows dominates.
+
 ## [v0.2.9](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.9) - 2026-12-06
 
 ### Changes

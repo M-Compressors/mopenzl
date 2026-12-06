@@ -234,6 +234,10 @@ and one-shot parsing, random resource schedules, graph choices and C decoding.
 `benches/framed.rs` records container and raw-frame sizes and measures full
 containers against independent C frames; the C API has no outer container.
 
+The `serde` feature builds on the native encoder session and `FramedWriter`
+(which exposes the session's private `append` to `framing::serde`) and on
+the decoder session and `FramedReader`; see [columnar serde layer](serde.md).
+
 - Unlike the larger mbrotli/mzstd framing APIs, this version has no hidden
   resources, global/footer metadata, repeats, padding, internal dictionary
   references, owned native sessions or byte-oriented resource writers.

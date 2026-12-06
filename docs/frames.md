@@ -157,3 +157,82 @@ Earlier resources remain tentative until then. There is no automatic raw-frame
 detection or dictionary reference to an earlier resource.
 See [Sans I/O decoding](sans-io-decompression.md#decode-a-framing-container-as-events)
 and [dictionary bundles](dictionaries.md).
+
+## Store serde values
+
+The `serde` feature implies `framed` and adds `framing::serde`. Importing its
+`SerdeCompress` and `SerdeDecompress` traits gives `FramedCompressor` and
+`FramedDecompressor` methods that store any `Serialize` value or a stream of
+rows in a container:
+
+```toml
+mopenzl = { version = "0.2", features = ["serde"] }
+```
+
+Values are stored column by column: each struct field, sequence element,
+enum variant index and `Option` flag gets its own typed input, so a numeric
+field of every row is one numeric stream and a string field one string
+stream. Rows are grouped into blocks of about `BlockSize` raw bytes, one
+resource per block.
+
+```rust
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress};
+use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Level {
+    Info,
+    Error { code: u16 },
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Event {
+    at: u64,
+    host: String,
+    level: Level,
+    tags: Vec<String>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let events: Vec<Event> = (0..10_000u64)
+        .map(|i| Event {
+            at: 1_700_000_000 + i,
+            host: format!("web-{}", i % 4),
+            level: if i % 100 == 0 { Level::Error { code: 500 } } else { Level::Info },
+            tags: vec!["http".into(); (i % 3) as usize],
+        })
+        .collect();
+
+    let mut encoder = FramedCompressor::new(Default::default())?;
+    let container = encoder.compress_rows(&events, BlockSize::default())?;
+    let mut decoder = FramedDecompressor::new(Default::default())?;
+    let decoded: Vec<Event> = decoder.decompress_rows(&container)?;
+    assert_eq!(decoded, events);
+
+    // Streaming, one block in memory at a time.
+    let mut writer = encoder.rows_writer(Vec::new(), BlockSize::from(64 << 10))?;
+    for event in &events {
+        writer.write(event)?;
+    }
+    let streamed = writer.finish()?;
+    let mut count = 0;
+    for event in decoder.rows_reader::<_, Event>(&streamed[..]) {
+        assert_eq!(event?, events[count]);
+        count += 1;
+    }
+    assert_eq!(count, events.len());
+    Ok(())
+}
+```
+
+`compress_value` and `decompress_value` store and read a single value. Each
+block stores its schema, with field and variant names, so the format
+describes itself like JSON: fields are matched by name (skipped, added and
+removed fields behave as with `serde_json`), untagged, internally and
+adjacently tagged enums, `#[serde(flatten)]` and `serde_json::Value` work,
+and numbers convert only without loss. Maps with string keys are stored
+like records, one set of columns per key, so JSON objects compress like
+structs. The decoder's `max_output_bytes` also
+bounds the rows, struct fields and sequence elements of one container. See the
+[columnar serde layout](../architecture/serde.md).

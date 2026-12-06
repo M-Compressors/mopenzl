@@ -15,7 +15,7 @@ layout, see [development](../docs/development.md).
 | How a codec family works | [Entropy coders](entropy.md), [LZ codecs and graphs](lz.md), [Transformer](transformer.md), [ML selector and clustering](ml-and-clustering.md), [SDDL and SDDL2](sddl.md) |
 | How applications extend the codec set | [Custom codecs](custom-codecs.md) → [Dictionaries](dictionaries.md) |
 | How one input is split across threads | [Parallel compression](parallel-compression.md) |
-| How containers work | [Framed containers](framing.md) |
+| How containers work | [Framed containers](framing.md) → [Columnar serde layer](serde.md) |
 | How byte identity is established | [Compatibility](compatibility.md) → [Fuzzing](fuzzing.md) |
 | Which features compile which code | [Codec features](codec-features.md) |
 
@@ -32,6 +32,9 @@ graph TD
     Root --> Decode[decompressor: decompression feature]
     Root --> Framed["framing: opt-in framed resource containers"]
     Framed --> FCore["private framing::core: resource assembly, units, directory"]
+    Framed --> Serde["framing::serde: columnar serde rows (serde feature)"]
+    Serde --> SCore["private framing::serde::core: sites and nodes, shredder, schema-driven row deserializer"]
+    SCore --> Framed
     FCore --> Encode
     FCore --> Decode
     Root --> GraphApi["graph, input: graph builder, typed inputs (compression)"]
@@ -142,6 +145,7 @@ The opt-in `framed` container around ordinary frames.
 | Specification | Scope |
 | --- | --- |
 | [Framed containers](framing.md) | Opt-in graph-per-resource containers, typed frames, metadata, bounded native sessions, transport retries, checked seek directories and detached `FramedIndex` reads. |
+| [Columnar serde layer](serde.md) | `serde` feature: `Serialize` values and row streams shredded into one typed column per place and shape, state columns for skipped fields and changing shapes, maps with string keys stored as records, named schema in each block's descriptor, `deserialize_any`, rollback on failed rows and decode limits. |
 
 ## Development tools
 

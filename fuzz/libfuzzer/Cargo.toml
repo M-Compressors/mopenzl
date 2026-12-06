@@ -106,3 +106,17 @@ path = "fuzz_targets/parallel.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "serde_decode"
+path = "fuzz_targets/serde_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serde_roundtrip"
+path = "fuzz_targets/serde_roundtrip.rs"
+test = false
+doc = false
+bench = false

@@ -12,6 +12,8 @@ use openzl_ffi::{Params, Ternary};
 
 /// Framed-container state machine and wire-parser oracles.
 pub mod framed_targets;
+/// Columnar `serde` rows over framed containers.
+pub mod serde_targets;
 pub mod targets;
 
 /// Largest payload any encoder target compresses.

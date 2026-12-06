@@ -10,7 +10,11 @@ afl = "0.19"
 
 [dependencies.mopenzl]
 path = "../.."
-features = ["framed"]
+features = ["serde"]
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
 
 # The C reference: OpenZL v0.3.0 from the vendored submodules.
 [dependencies.openzl-ffi]

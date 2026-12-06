@@ -36,6 +36,8 @@ mod decode;
 mod encode;
 #[cfg(not(feature = "no_std"))]
 mod io;
+#[cfg(feature = "serde")]
+pub mod serde;
 
 #[cfg(feature = "decompression")]
 pub use decode::*;

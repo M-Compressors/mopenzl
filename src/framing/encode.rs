@@ -219,7 +219,11 @@ impl FramedEncoderSession<'_> {
             .process(&self.owner.raw, self.owner.config, output, operation)
     }
 
-    fn append(&mut self, dst: &mut Vec<u8>, op: FramedEncodeOperation) -> Result<(), FramedError> {
+    pub(super) fn append(
+        &mut self,
+        dst: &mut Vec<u8>,
+        op: FramedEncodeOperation,
+    ) -> Result<(), FramedError> {
         let mut buffer = [0; 8192];
         loop {
             let progress = self.process(&mut buffer, op)?;

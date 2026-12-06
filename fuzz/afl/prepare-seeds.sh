@@ -7,7 +7,8 @@
 # seeds/frames (frames mopenzl writes, byte-identical to the reference's, with
 # truncated, corrupted, concatenated and padded copies, for decompress).
 # It also writes seeds/typed_frames (decompress_typed), seeds/typed_into
-# (decompress_typed_into), seeds/typed_params and seeds/configs.
+# (decompress_typed_into), seeds/typed_params, seeds/configs and
+# seeds/serde (serde_decode).
 #
 # Payloads are synthetic plus the start of a few text files from the vendored
 # submodules, when they are checked out; the generator cuts each to 64 KiB.
