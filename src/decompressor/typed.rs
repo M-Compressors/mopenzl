@@ -29,12 +29,18 @@ pub struct TypedOutput {
 impl TypedOutput {
     /// An empty output of type `data_type`.
     pub(crate) fn new(data_type: DataType) -> Self {
-        Self {
-            data_type,
-            width: usize::from(matches!(data_type, DataType::Serial | DataType::String)),
-            content: Vec::new(),
-            string_lens: Vec::new(),
-        }
+        let mut output = Self::default();
+        output.reset(data_type);
+        output
+    }
+
+    /// Empties the output as a fresh one of type `data_type`, keeping the
+    /// capacity of its buffers for the next content.
+    pub(crate) fn reset(&mut self, data_type: DataType) {
+        self.data_type = data_type;
+        self.width = usize::from(matches!(data_type, DataType::Serial | DataType::String));
+        self.content.clear();
+        self.string_lens.clear();
     }
 
     /// Appends one chunk's content: `width`-byte elements, plus string
@@ -57,18 +63,26 @@ impl TypedOutput {
     }
 
     /// As [`Self::append`] into an output that [`Self::has_no_content`],
-    /// taking the buffers instead of copying them. Fails, leaving the output
-    /// unchanged, on the same width mismatch as [`Self::append`].
-    pub(crate) fn adopt(&mut self, width: usize, bytes: Vec<u8>, lens: Vec<u32>) -> Result<(), ()> {
+    /// taking the buffers instead of copying them, and returns the output's
+    /// former (empty) buffers, whose capacity the caller may reuse. Fails,
+    /// leaving the output unchanged, on the same width mismatch as
+    /// [`Self::append`].
+    pub(crate) fn adopt(
+        &mut self,
+        width: usize,
+        bytes: Vec<u8>,
+        lens: Vec<u32>,
+    ) -> Result<(Vec<u8>, Vec<u32>), ()> {
         if self.width == 0 {
             self.width = width;
         }
         if width != self.width && !bytes.is_empty() {
             return Err(());
         }
-        self.content = bytes;
-        self.string_lens = lens;
-        Ok(())
+        Ok((
+            core::mem::replace(&mut self.content, bytes),
+            core::mem::replace(&mut self.string_lens, lens),
+        ))
     }
 
     /// The output's type.
@@ -166,5 +180,35 @@ mod tests {
             .adopt(4, alloc::vec![1, 0, 0, 0], alloc::vec![])
             .unwrap();
         assert_eq!((numbers.width(), numbers.len()), (4, 1));
+    }
+
+    #[test]
+    fn adopting_returns_the_former_buffers() {
+        let mut output = TypedOutput::new(DataType::Numeric);
+        output.append(4, &[0; 64], &[]).unwrap();
+        let at = output.content().as_ptr();
+        output.reset(DataType::Numeric);
+        let (spare, lens) = output
+            .adopt(4, alloc::vec![1, 0, 0, 0], alloc::vec![])
+            .unwrap();
+        assert_eq!((spare.as_ptr(), spare.capacity() >= 64), (at, true));
+        assert!(spare.is_empty() && lens.is_empty());
+        assert_eq!(output.content(), [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn resetting_empties_an_output_but_keeps_its_buffers() {
+        let mut output = TypedOutput::new(DataType::Numeric);
+        output.append(4, &[0; 64], &[]).unwrap();
+        let at = output.content().as_ptr();
+        output.reset(DataType::String);
+        assert_eq!(output, TypedOutput::new(DataType::String));
+        output.append(1, b"ab", &[2]).unwrap();
+        assert_eq!(
+            output.content().as_ptr(),
+            at,
+            "the buffer is refilled in place"
+        );
+        assert_eq!((output.width(), output.len()), (1, 1));
     }
 }

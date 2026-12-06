@@ -11,6 +11,7 @@ oracle (`openzl-ffi`).
 flowchart LR
     I[fuzz input] --> DC[decompress: serial bytes, one-shot == session == slice, agrees with ZL_decompress]
     I --> DT[decompress_typed: frame_info == outputs, typed outputs agree with C]
+    I --> DI[decompress_typed_into: refilled outputs == decompress_typed]
     I --> H[decode_config: 2-byte header]
     H --> RT[roundtrip: Rust frame == C frame, decodes back]
     H --> PC[parallel: caller-scheduled batch, source and streaming equality; C decode]
@@ -30,6 +31,7 @@ flowchart LR
 | `custom_codec` | Four-byte little-endian custom ID, version byte modulo 7, payload up to 256 KiB. XOR frames match C byte-for-byte and round-trip through both decoders; arbitrary payload and mutated frames reach a registered Rust decoder under an output limit. |
 | `decompress` | Arbitrary bytes never panic; one-shot, session and slice decoding agree; content decoded by either mopenzl or `ZL_decompress` is decoded identically by the other unless mopenzl reports `Unsupported`, a limit or a size mismatch. |
 | `decompress_typed` | Arbitrary bytes never panic `decompress_typed` or `frame_info`, under input (1 MiB) and output (16 MiB) limits. Where both succeed the header's output count, types and element counts match the decoded outputs; the typed outputs equal `openzl_ffi::graph::decompress` under the same out-of-scope exemptions as `decompress`. |
+| `decompress_typed_into` | Up to eight length-prefixed frames, decoded in sequence (once or twice) by one decoder into one reused `Vec<TypedOutput>` that may start with stale outputs: each call succeeds with the outputs `decompress_typed` gives on a second decoder, or both fail. A failed call leaves the vector holding unspecified outputs, and the next frame must still decode into it. |
 | `typed_roundtrip` | One to four typed inputs (serial, struct, numeric 1/2/4/8 bytes, strings with empty ones) go through one of 24 standard graphs at a chosen level and format version. Compression may fail; a frame it writes decodes with `decompress_typed`, and with C, to exactly the inputs (type, content, width, string lengths). |
 | `graph_configs` | Selector byte `% 5`: `DictBundle::try_from` (then `BundleStore::insert` and a Zstandard node with the first dictionary), `MlSelectorConfig::try_from`, `ClusteringConfig::try_from`, `GraphBuilder::sddl`, `GraphBuilder::sddl2`. No parser panics; whatever parses is built into a compressor that compresses three fixed input sets, and each frame it writes decodes to them. |
 | `node_roundtrip` | Any of the 75 standard node IDs, 0 to 3 integer parameters (the node's own IDs or raw ones) and an optional copy parameter, over a typed input (usually the node's type, sometimes a mismatched one), at a chosen level and format version 21 to 27. Both libraries run the node in a function graph that stores all outputs: both succeed or both fail, frames are equal bytes, and the frame decodes (mopenzl and C) to the inputs. |
@@ -43,6 +45,7 @@ flowchart LR
 flowchart LR
     T1[decompress] --> D["frame, chunk layout, every standard codec decoder (serial output), budget"]
     T2[decompress_typed] --> D2["typed and multi-output frames, frame_info, every decoder"]
+    T2b[decompress_typed_into] --> D2b["reused outputs and buffers exchanged with the streams"]
     T3[node_roundtrip] --> E1["every standard node encoder, local parameters, function-graph runner"]
     T4[typed_roundtrip] --> E2["standard graphs over typed inputs, compress_inputs"]
     T5[graph_configs] --> E3["fat bundle and dictionary parsers, CBOR decoders, SDDL and SDDL2 loaders, ML selector, clustering"]

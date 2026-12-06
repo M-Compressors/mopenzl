@@ -427,6 +427,69 @@ pub fn decompress_typed(data: &[u8]) {
     }
 }
 
+/// Frames `decompress_typed_into` decodes from one input, at most.
+const INTO_MAX_FRAMES: usize = 8;
+
+/// `decompress_typed_into` refills outputs of earlier calls exactly as
+/// `decompress_typed` decodes afresh.
+///
+/// Layout: a control byte, then frames, each a 2-byte little-endian length
+/// and that many bytes (the last frame takes what is left when the length
+/// runs past the end). Bits 0-4 of the control byte are the number of
+/// `TypedOutput::default()` entries the reused vector starts with (stale
+/// outputs of the wrong type and count); bit 5 decodes the frame sequence a
+/// second time, so with a steady shape the buffers alternate between caller
+/// and decoder. Every frame is decoded by one `Decompressor` into one reused
+/// `Vec<TypedOutput>`, and by a second `Decompressor` with
+/// `decompress_typed`: both succeed with equal outputs or both fail. A
+/// failed call leaves `outputs` unspecified, and the next frame must still
+/// decode into it.
+pub fn decompress_typed_into(data: &[u8]) {
+    let Some((&control, mut rest)) = data.split_first() else {
+        return;
+    };
+    let mut frames = Vec::new();
+    while !rest.is_empty() && frames.len() < INTO_MAX_FRAMES {
+        let (length, body) = match rest {
+            [low, high, body @ ..] => (usize::from(u16::from_le_bytes([*low, *high])), body),
+            _ => (rest.len(), &[][..]),
+        };
+        let (frame, tail) = body.split_at(length.min(body.len()));
+        frames.push(frame);
+        rest = tail;
+    }
+
+    let limits = DecodeLimits::default()
+        .with_max_input_bytes(Some(1 << 20))
+        .with_max_output_bytes(Some(MAX_OUTPUT as u64));
+    let config = DecoderConfig::default().with_limits(limits);
+    let mut reused = Decompressor::new(config);
+    let mut fresh = Decompressor::new(config);
+    let mut outputs = vec![mopenzl::TypedOutput::default(); usize::from(control & 0x1f)];
+    let rounds = if control & 0x20 != 0 { 2 } else { 1 };
+    for round in 0..rounds {
+        for (index, frame) in frames.iter().enumerate() {
+            let into = reused.decompress_typed_into(frame, &mut outputs);
+            let expected = fresh.decompress_typed(frame);
+            match (into, &expected) {
+                (Ok(()), Ok(expected)) => assert_eq!(
+                    &outputs, expected,
+                    "round {round}, frame {index}: refilled outputs differ from fresh ones"
+                ),
+                (Err(_), Err(_)) => {}
+                (Ok(()), Err(error)) => panic!(
+                    "round {round}, frame {index}: decompress_typed_into decodes what \
+                     decompress_typed rejects ({error:?})"
+                ),
+                (Err(error), Ok(_)) => panic!(
+                    "round {round}, frame {index}: decompress_typed_into rejects what \
+                     decompress_typed decodes ({error:?})"
+                ),
+            }
+        }
+    }
+}
+
 /// Graphs `typed_roundtrip` picks from: every standard graph that runs
 /// without configuration. A graph that cannot take an input type makes
 /// compression fail, which the target accepts.

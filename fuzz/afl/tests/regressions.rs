@@ -73,6 +73,14 @@ fn decompress_typed() {
 }
 
 #[test]
+fn decompress_typed_into() {
+    replay(
+        "decompress_typed_into",
+        mopenzl_afl::targets::decompress_typed_into,
+    );
+}
+
+#[test]
 fn typed_roundtrip() {
     replay("typed_roundtrip", mopenzl_afl::targets::typed_roundtrip);
 }
@@ -149,6 +157,7 @@ fn replays_corpora_named_by_the_environment() {
             "parallel" => mopenzl_afl::targets::parallel,
             "stream_compress" => mopenzl_afl::targets::stream_compress,
             "decompress_typed" => mopenzl_afl::targets::decompress_typed,
+            "decompress_typed_into" => mopenzl_afl::targets::decompress_typed_into,
             "typed_roundtrip" => mopenzl_afl::targets::typed_roundtrip,
             "graph_configs" => mopenzl_afl::targets::graph_configs,
             "custom_codec" => mopenzl_afl::targets::custom_codec,

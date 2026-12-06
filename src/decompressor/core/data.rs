@@ -286,12 +286,23 @@ impl Stream {
     }
 
     /// Takes the content and string lengths out of the stream, leaving it
-    /// empty; the next [`Self::prepare`] starts from fresh buffers.
+    /// empty; the next [`Self::prepare`] starts from fresh buffers unless
+    /// [`Self::give_spare`] hands it some.
     pub(crate) fn take_content(&mut self) -> (Vec<u8>, Vec<u32>) {
         (
             core::mem::take(&mut self.bytes),
             core::mem::take(&mut self.lens),
         )
+    }
+
+    /// Gives the stream emptied buffers to regenerate into, after
+    /// [`Self::take_content`]: a typed output's former buffers, whose
+    /// capacity the next [`Self::prepare`] keeps.
+    pub(crate) fn give_spare(&mut self, mut bytes: Vec<u8>, mut lens: Vec<u32>) {
+        bytes.clear();
+        lens.clear();
+        self.bytes = bytes;
+        self.lens = lens;
     }
 
     /// Bytes the stream keeps allocated.
@@ -394,5 +405,22 @@ mod tests {
         assert_eq!((bytes.as_slice(), lens.len()), (&b"abcd"[..], 0));
         assert!(stream.bytes().is_empty());
         assert_eq!(stream.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn spare_buffers_are_emptied_and_kept_for_the_next_content() {
+        let mut stream = Stream::default();
+        let spare = alloc::vec![1u8; 64];
+        let at = spare.as_ptr();
+        stream.give_spare(spare, alloc::vec![7; 4]);
+        assert!(stream.bytes().is_empty() && stream.lens.is_empty());
+        assert_eq!(stream.retained_bytes(), 64 + 16);
+        stream.prepare(Type::Serial, 64);
+        stream.fixed(1, 8).unwrap().extend_from_slice(&[0; 8]);
+        assert_eq!(
+            stream.bytes().as_ptr(),
+            at,
+            "regenerated into the spare buffer"
+        );
     }
 }
