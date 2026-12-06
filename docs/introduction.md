@@ -1,7 +1,7 @@
 # OpenZL compression and decompression in safe Rust
 
 <div class="landing">
-<p class="lede">mopenzl is a port of Meta's OpenZL v0.3.0, the format-aware compression framework, with a Rust-native API. Describe compression as a graph of codecs, feed it typed data, and decode any frame with one universal decoder. Serial frames are byte-identical to the C library's.</p>
+<p class="lede">mopenzl is a port of Meta's OpenZL v0.3.0, the format-aware compression framework, with a Rust-native API. Describe compression as a graph of codecs, feed it typed data, and decode any frame with one universal decoder. Serial frames are byte-identical to the C library's. With the <code>serde</code> feature it also turns any Rust type into a compact, fast, self-describing columnar format.</p>
 <div class="actions">
 <a class="primary" href="getting-started.md">Get started</a>
 <a href="graphs.md">Choose a graph</a>
@@ -14,7 +14,7 @@
 
 ```toml
 [dependencies]
-mopenzl = "0.2.8"
+mopenzl = "0.2.10"
 ```
 
 ```rust
@@ -70,6 +70,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The decoder needs no graph: the frame records the codecs that produced it.
 [Structured data](structured-data.md) covers numbers, records and strings.
 
+## Or just hand it your structs
+
+You do not have to describe your data at all if it is already Rust types.
+With the `serde` feature, any `Serialize` value is split into one typed column
+per field, variant and `Option`, and each column goes through OpenZL:
+
+```rust
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress};
+use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Trade {
+    at: u64,
+    symbol: String,
+    price: f64,
+    qty: u32,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let trades: Vec<Trade> = (0..20_000u64)
+        .map(|i| Trade {
+            at: 1_700_000_000_000 + i * 7,
+            symbol: ["AAPL", "MSFT", "NVDA"][(i % 3) as usize].into(),
+            price: 100.0 + (i % 400) as f64 / 100.0,
+            qty: (i % 17 + 1) as u32 * 10,
+        })
+        .collect();
+
+    let container =
+        FramedCompressor::new(Default::default())?.compress_rows(&trades, BlockSize::default())?;
+    let restored: Vec<Trade> =
+        FramedDecompressor::new(Default::default())?.decompress_rows(&container)?;
+    assert_eq!(restored, trades);
+    Ok(())
+}
+```
+
+| Corpus | Row-major → OpenZL | mopenzl `serde` |
+| --- | --- | --- |
+| 100k structured log rows | 5.69x | **9.51x** |
+| 200k numeric samples | 3.96x | **11.50x** |
+| 100k JSON log lines (`serde_json::Value`) | 8.76x (JSON text) | **15.12x** |
+
+The format carries its schema: fields match by name, older data reads into
+newer types, and untagged and internally tagged enums, `flatten` and
+`serde_json::Value` round-trip. [Store serde values](frames.md#store-serde-values)
+has the details and streaming in bounded memory.
+
 ## Pick a graph
 
 | Your data | Start with |
@@ -98,6 +147,7 @@ You can also compose nodes yourself with `GraphBuilder` or register a
 <a href="decompression.md"><strong>Decode untrusted input</strong><span>Input and output limits, frame metadata.</span></a>
 <a href="streaming.md"><strong>Streaming</strong><span>Readers, writers, sans-I/O sessions and <code>finish</code>.</span></a>
 <a href="parallel.md"><strong>Parallel compression</strong><span>One input across scoped threads, Rayon or your executor.</span></a>
+<a href="frames.md#store-serde-values"><strong>Compress any serde type <span class="tag">opt-in</span></strong><span>Structs, enums, maps and JSON values as typed columns, 9.5x to 15x smaller.</span></a>
 <a href="frames.md"><strong>Framing containers <span class="tag">opt-in</span></strong><span>Indexed resources, each with its own graph.</span></a>
 <a href="benchmarks/README.md"><strong>Benchmarks</strong><span>Every graph against OpenZL C on Silesia, with raw data.</span></a>
 <a href="../architecture/README.md"><strong>How it works</strong><span>Frame format, graph engine and codecs, with diagrams.</span></a>
@@ -117,5 +167,6 @@ You can also compose nodes yourself with `GraphBuilder` or register a
 - **Measured against C.** The [benchmarks](benchmarks/README.md) show where
   mopenzl is faster than C and where it is still behind.
 
-Framing requires the opt-in `framed` feature. The book tracks `main`, including
+Framing requires the opt-in `framed` feature, and `serde` storage the opt-in
+`serde` feature. The book tracks `main`, including
 unreleased changes; documented recipes are checked against the local checkout.

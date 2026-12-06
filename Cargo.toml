@@ -4,12 +4,12 @@ version = "0.2.10"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
-description = "OpenZL compression and decompression in safe Rust; encoding is byte-identical to Meta's reference library"
+description = "OpenZL compression and decompression in safe Rust, byte-identical to Meta's reference library, plus a columnar compressed serde format for any Rust type"
 repository = "https://github.com/M-Compressors/mopenzl"
 homepage = "https://m-compressors.github.io/mopenzl/"
 documentation = "https://docs.rs/mopenzl"
 readme = "README.md"
-keywords = ["openzl", "compression", "zstd", "simd"]
+keywords = ["openzl", "compression", "zstd", "serde", "simd"]
 categories = ["compression", "algorithms", "no-std"]
 exclude = [
     ".github/**",

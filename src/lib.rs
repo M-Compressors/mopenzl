@@ -28,6 +28,15 @@
 //!   independent graphs per resource, typed outputs, metadata, native sessions
 //!   and whole-resource seek. Each resource contains one ordinary OpenZL frame;
 //!   the outer container uses mopenzl's own format. See `framing` when enabled.
+//! - **A compressed serialization format for any `serde` type** behind the
+//!   opt-in `serde` feature. Derive `Serialize` and `Deserialize` and store
+//!   values or streams of rows: every field, variant and `Option` becomes its
+//!   own typed OpenZL input, so numbers are compressed with numbers and strings
+//!   with strings. Rows come out 9.5x to 15x smaller than their row-major or
+//!   JSON form (1.7x to 2.9x smaller than that form through OpenZL) and decode
+//!   at hundreds of MB/s. The format carries its schema, so renamed, skipped
+//!   and added fields, every enum representation, `flatten` and
+//!   `serde_json::Value` round-trip. See `framing::serde` when enabled.
 //!
 //! `compression` and `decompression` are enabled by default. Disable default
 //! features and select either codec alongside `std` or `no_std`:
@@ -50,6 +59,7 @@
 //! | Drive input/output incrementally | [`Compressor::start`] → [`EncoderSession`] | [`Decompressor::start`] → [`DecoderSession`] |
 //! | Same, into uninitialized memory | [`EncoderSession::process_uninit`] | [`DecoderSession::process_uninit`] |
 //! | Same, with the session owning the codec | [`Compressor::into_session`] → [`EncoderSessionOwned`] | [`Decompressor::into_session`] → [`DecoderSessionOwned`] |
+//! | Store any `serde` value or stream of rows (`serde`) | `compress_value` / `compress_rows` / `rows_writer` | `decompress_value` / `decompress_rows` / `rows_reader` |
 //! | Split one known input across your threads | [`prepare_slice`][parallel-prepare-slice] / [`prepare_source`][parallel-prepare-source] → [`ScopedParallelBatch`] | — |
 //! | Stream chunked input across your threads | [`start`][parallel-start] → [`ParallelEncoderSession`] + [`ParallelTaskQueue`] | — |
 //! | Same, into uninitialized memory | [`ParallelEncoderSession::process_uninit`] | — |
@@ -72,6 +82,45 @@
 //!     encoder.compress_into(input, &mut frame)?;
 //!     assert_eq!(decoder.decompress(&frame)?, input);
 //! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Compress any `serde` type
+//!
+//! With the `serde` feature, importing `framing::serde::{SerdeCompress,
+//! SerdeDecompress}` gives the framed codecs methods that take your own types:
+//!
+//! ```rust
+//! # #[cfg(feature = "serde")]
+//! # {
+//! use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress};
+//! use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Debug, PartialEq, Serialize, Deserialize)]
+//! struct Reading {
+//!     sensor: u16,
+//!     at: u64,
+//!     celsius: f32,
+//!     label: Option<String>,
+//! }
+//!
+//! let readings: Vec<Reading> = (0..5_000u64)
+//!     .map(|i| Reading {
+//!         sensor: (i % 8) as u16,
+//!         at: 1_700_000_000 + i,
+//!         celsius: 20.0 + (i % 50) as f32 / 10.0,
+//!         label: (i % 1000 == 0).then(|| format!("checkpoint {i}")),
+//!     })
+//!     .collect();
+//!
+//! // Each field is a typed column: sensors, timestamps, floats, labels.
+//! let container = FramedCompressor::new(Default::default())?
+//!     .compress_rows(&readings, BlockSize::default())?;
+//! let restored: Vec<Reading> =
+//!     FramedDecompressor::new(Default::default())?.decompress_rows(&container)?;
+//! assert_eq!(restored, readings);
+//! # }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -133,6 +182,8 @@
 //! | `std` | the `std::io` adapters, `std::error::Error` and runtime SIMD detection |
 //! | `no_std` | alloc-only builds with the compile-time SIMD baseline |
 //! | `zstd` | the Zstandard codec (`mzstd`), the default graph's backend |
+//! | `framed` | indexed resource containers (`framing`), opt-in |
+//! | `serde` | columnar storage of any `serde` value (`framing::serde`), opt-in; implies `framed` |
 //!
 //! Every OpenZL codec has its own feature, all enabled by default. Without a
 //! codec's feature the encoder never writes it (chunks that would use it are

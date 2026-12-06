@@ -9,6 +9,11 @@ compression and decompression; decode every standard codec with one universal
 decoder; reuse working memory between payloads; integrate with
 `std::io::Read` and `std::io::Write`; and drive either direction incrementally.
 
+With the `serde` feature it is also a **compressed serialization format for
+any Rust type**: derive `Serialize` and `Deserialize`, and mopenzl splits your
+structs, enums, maps and `serde_json::Value`s into typed columns that OpenZL
+compresses far better than the same data written row by row.
+
 [![Crates.io](https://img.shields.io/crates/v/mopenzl.svg)][crate]
 [![docs.rs](https://docs.rs/mopenzl/badge.svg)][api]
 [![Tests](https://github.com/M-Compressors/mopenzl/actions/workflows/ci.yml/badge.svg?branch=main)][ci]
@@ -64,6 +69,14 @@ continues with memory reuse, streaming and feature selection.
 - **Universal decoder.** One decoder reads the frame of every standard codec,
   including frames with typed and multiple outputs
   ([`Decompressor::decompress_typed`]).
+- **Any `serde` type, compressed by column.** The opt-in `serde` feature
+  stores any `Serialize` value or stream of rows: every field becomes its own
+  typed OpenZL input, so numbers meet numbers and strings meet strings. Rows
+  come out 9.5x to 15x smaller than their row-major or JSON form, 1.7x to 2.9x
+  smaller than that form through OpenZL, and decode at 350 to 650 MB/s. The
+  format describes itself: renamed, skipped and added fields, every enum
+  representation, `flatten` and `serde_json::Value` all work. See
+  [compress any serde type](#compress-any-serde-type).
 - **Indexed resources with independent graphs.** Opt-in `framed` containers
   preserve typed outputs, resource metadata and whole-resource seek. Each
   resource is one ordinary OpenZL frame. See [framing containers][frames].
@@ -127,6 +140,86 @@ typed or several outputs go through `decompress_typed`. The
 inputs, clustering, ML selectors and SDDL; the [graph guide][graphs] lists every
 standard graph.
 
+## Compress any serde type
+
+Most data is not a byte buffer but Rust values. Enable `serde` and store them
+directly: no schema files, no code generation, just `#[derive(Serialize,
+Deserialize)]`.
+
+```toml
+[dependencies]
+mopenzl = { version = "0.2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+```
+
+<!-- cfg: feature = "serde" -->
+```rust
+use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress};
+use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Status {
+    Ok,
+    Failed { code: u16 },
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Request {
+    at: u64,
+    path: String,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    user: Option<u32>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let requests: Vec<Request> = (0..10_000u64)
+        .map(|i| Request {
+            at: 1_700_000_000_000 + i * 15,
+            path: format!("/api/items/{}", i % 50),
+            status: if i % 97 == 0 {
+                Status::Failed { code: 503 }
+            } else {
+                Status::Ok
+            },
+            user: (i % 3 == 0).then_some(i as u32 % 1000),
+        })
+        .collect();
+
+    let mut encoder = FramedCompressor::new(Default::default())?;
+    let container = encoder.compress_rows(&requests, BlockSize::default())?;
+    println!("{} rows -> {} bytes", requests.len(), container.len());
+
+    let mut decoder = FramedDecompressor::new(Default::default())?;
+    let restored: Vec<Request> = decoder.decompress_rows(&container)?;
+    assert_eq!(restored, requests);
+    Ok(())
+}
+```
+
+Under the hood every place in your type becomes a column: `at` is one stream of
+`u64`, `path` one stream of strings, `status` a one-byte variant stream plus
+the `code` of failed requests only, and `user` a presence stream plus the
+values that exist. Each column is an ordinary typed OpenZL input, so numeric
+codecs see sorted timestamps, not timestamps interleaved with text. Rows are
+cut into self-contained blocks of about 1 MiB, so `rows_writer` and
+`rows_reader` stream any number of rows in bounded memory.
+
+| Corpus (`benches/framed_serde.rs`) | Row-major size | Row-major → OpenZL | mopenzl `serde` |
+| --- | --- | --- | --- |
+| 100k structured log rows | 6.68 MB | 5.69x | **9.51x** |
+| 200k numeric samples | 4.20 MB | 3.96x | **11.50x** |
+| 100k JSON log lines as `serde_json::Value` | 13.90 MB of JSON | 8.76x | **15.12x** |
+
+On an Apple M-series laptop rows encode at about 170 MB/s and decode at 350 to
+650 MB/s of row-major size. Each block carries its schema, so the stored data
+reads back like JSON does: fields match by name, old data loads into a newer
+type, numbers widen without loss, and untagged, internally and adjacently
+tagged enums, `#[serde(flatten)]` and `serde_json::Value` round-trip. JSON
+objects and string-keyed maps get one set of columns per key. See
+[store serde values][serde-guide] and the [columnar layout][serde-layout].
+
 ## Build your own graph
 
 A frame records the codecs that produced it, not the graph, so any graph decodes
@@ -185,6 +278,7 @@ how your application already moves bytes.
 | Use a Zstandard dictionary | `DictBundle` loaded into the graph | `BundleStore` on the decoder | [Dictionaries][dictionaries] |
 | Split one input across your threads | `ParallelCompressor` | Ordinary `Decompressor` | [Parallel compression][parallel] |
 | Indexed resources, a graph per resource | `framed` feature | `framed` feature | [Framing containers][frames] |
+| Any `serde` value or stream of rows | `compress_value`, `compress_rows`, `rows_writer` (`serde` feature) | `decompress_value`, `decompress_rows`, `rows_reader` | [Store serde values][serde-guide] |
 
 The [full API table][guide] also lists owned sessions, `process_uninit` and the
 parallel streaming, reader and writer entry points.
@@ -261,6 +355,9 @@ select directions and codecs yourself, or to build for `no_std` with `alloc`:
 mopenzl = { version = "0.2", default-features = false, features = ["std", "decompression", "zstd"] }
 ```
 
+Add `serde` (which implies `framed`) to store `serde` values:
+`features = ["serde"]` on top of the defaults.
+
 Frames of the default graph need only `zstd`. See [Cargo features][features] for
 every combination, what a disabled codec does, and the [`no_std` caveat][no-std]
 about floating-point byte identity; the [codec guide][codecs] lists each codec's
@@ -327,6 +424,7 @@ reference.
 | Stream with readers, writers, or sessions | [Streaming and completion][streaming] |
 | Use several cores | [Parallel compression][parallel] |
 | Package indexed resources | [Framing containers][frames] |
+| Compress Rust structs, enums or JSON values | [Store serde values][serde-guide] |
 | Look up a type or method | [API reference on docs.rs][api] |
 | Understand the implementation | [Architecture][architecture] |
 
@@ -384,4 +482,6 @@ attribution.
 [sans-io-dec]: https://m-compressors.github.io/mopenzl/docs/sans-io-decompression.html
 [parallel]: https://m-compressors.github.io/mopenzl/docs/parallel.html
 [frames]: https://m-compressors.github.io/mopenzl/docs/frames.html
+[serde-guide]: https://m-compressors.github.io/mopenzl/docs/frames.html#store-serde-values
+[serde-layout]: https://m-compressors.github.io/mopenzl/architecture/serde.html
 [architecture]: https://m-compressors.github.io/mopenzl/architecture/

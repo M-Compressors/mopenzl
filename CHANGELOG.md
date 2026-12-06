@@ -35,6 +35,9 @@
   layout (5.69x for that layout through serial OpenZL) and 11.50x for 200k
   numeric samples (3.96x). Rows decode at 350-650 MiB/s of row-major size;
   the columns themselves decode at C speed and rebuilding rows dominates.
+- README, crate documentation and the book introduce the `serde` feature as a
+  compressed serialization format for any Rust type, with examples and the
+  measured ratios; `serde` is a crate keyword.
 
 ## [v0.2.9](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.9) - 2026-12-06
 

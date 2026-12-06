@@ -63,9 +63,62 @@ mod readme_2 {
 }
 
 /// Example 3 of `README.md`.
-#[cfg(feature = "all-codecs")]
+#[cfg(feature = "serde")]
 #[rustfmt::skip]
 mod readme_3 {
+    use mopenzl::framing::serde::{BlockSize, SerdeCompress, SerdeDecompress};
+    use mopenzl::framing::{FramedCompressor, FramedDecompressor};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Status {
+        Ok,
+        Failed { code: u16 },
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Request {
+        at: u64,
+        path: String,
+        status: Status,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        user: Option<u32>,
+    }
+
+    fn main() -> Result<(), Box<dyn std::error::Error>> {
+        let requests: Vec<Request> = (0..10_000u64)
+            .map(|i| Request {
+                at: 1_700_000_000_000 + i * 15,
+                path: format!("/api/items/{}", i % 50),
+                status: if i % 97 == 0 {
+                    Status::Failed { code: 503 }
+                } else {
+                    Status::Ok
+                },
+                user: (i % 3 == 0).then_some(i as u32 % 1000),
+            })
+            .collect();
+
+        let mut encoder = FramedCompressor::new(Default::default())?;
+        let container = encoder.compress_rows(&requests, BlockSize::default())?;
+        println!("{} rows -> {} bytes", requests.len(), container.len());
+
+        let mut decoder = FramedDecompressor::new(Default::default())?;
+        let restored: Vec<Request> = decoder.decompress_rows(&container)?;
+        assert_eq!(restored, requests);
+        Ok(())
+    }
+
+    #[test]
+    fn runs() {
+        main().unwrap();
+    }
+}
+
+/// Example 4 of `README.md`.
+#[cfg(feature = "all-codecs")]
+#[rustfmt::skip]
+mod readme_4 {
     use mopenzl::graph::{GraphBuilder, StandardGraph, StandardNode};
     use mopenzl::{Compressor, Decompressor, EncoderConfig};
 

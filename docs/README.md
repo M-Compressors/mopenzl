@@ -51,6 +51,7 @@ staging, and streaming.
 | Choose graphs, selectors, segmenters or codec pipelines | [Graphs](graphs.md) |
 | See what each codec does and which feature enables it | [Codecs](codecs.md) |
 | Compress integers, records or strings | [Structured data](structured-data.md) |
+| Store Rust structs, enums or JSON values compressed by column | [Store serde values](frames.md#store-serde-values) |
 | Implement and register an application-defined codec | [Custom codecs](codecs.md#custom-codecs) |
 | Use a Zstandard dictionary | [Dictionaries](dictionaries.md) |
 | Set the level, format version, checksums or Cargo features | [Configuration and features](configuration.md) |

@@ -160,6 +160,20 @@ and [dictionary bundles](dictionaries.md).
 
 ## Store serde values
 
+This is the shortest path from Rust values to compressed bytes: derive
+`Serialize` and `Deserialize`, and mopenzl becomes a compact, fast,
+self-describing serialization format for any type, structs, enums, maps,
+options, nested collections and `serde_json::Value` alike.
+
+| Corpus (`benches/framed_serde.rs`) | Row-major → OpenZL | mopenzl `serde` |
+| --- | --- | --- |
+| 100k structured log rows, 6.68 MB | 5.69x | **9.51x** |
+| 200k numeric samples, 4.20 MB | 3.96x | **11.50x** |
+| 100k JSON log lines as `serde_json::Value`, 13.90 MB of JSON | 8.76x | **15.12x** |
+
+Rows encode at about 170 MB/s and decode at 350 to 650 MB/s of row-major
+size (Apple M-series, default level).
+
 The `serde` feature implies `framed` and adds `framing::serde`. Importing its
 `SerdeCompress` and `SerdeDecompress` traits gives `FramedCompressor` and
 `FramedDecompressor` methods that store any `Serialize` value or a stream of
