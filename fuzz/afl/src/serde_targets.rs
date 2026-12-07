@@ -235,6 +235,14 @@ fn decoder() -> FramedDecompressor {
     .expect("valid config")
 }
 
+/// A decoder for this encoder's own output. The limits of `decoder()` guard
+/// against hostile containers; a valid container can exceed them (a small
+/// block size makes many resources, a large one a long descriptor), so
+/// round-trip oracles read with the defaults.
+fn trusted() -> FramedDecompressor {
+    FramedDecompressor::new(Default::default()).expect("default config")
+}
+
 fn encode(rows: &[Row], block: BlockSize) -> Vec<u8> {
     FramedCompressor::new(Default::default())
         .expect("encoder")
@@ -267,7 +275,7 @@ pub fn serde_decode(data: &[u8]) {
     let _ = decoder().decompress_rows::<serde::de::IgnoredAny>(data);
     if let Ok(rows) = one_shot {
         let bytes = encode(&rows, BlockSize::default());
-        let again: Vec<Row> = decoder().decompress_rows(&bytes).expect("re-encoded rows");
+        let again: Vec<Row> = trusted().decompress_rows(&bytes).expect("re-encoded rows");
         assert_eq!(encode(&again, BlockSize::default()), bytes);
     }
 }
@@ -304,12 +312,12 @@ pub fn serde_roundtrip(data: &[u8]) {
     }
     assert_eq!(writer.finish().expect("finish"), bytes);
 
-    let decoded: Vec<Row> = decoder().decompress_rows(&bytes).expect("decode");
+    let decoded: Vec<Row> = trusted().decompress_rows(&bytes).expect("decode");
     assert_eq!(decoded.len(), rows.len());
     // Floats may be NaN, so compare through the deterministic encoding.
     assert_eq!(encode(&decoded, block), bytes);
 
-    let resources = decoder().decompress(&bytes).expect("container").resources;
+    let resources = trusted().decompress(&bytes).expect("container").resources;
     for resource in &resources {
         let at = resource.info.offset as usize;
         let meta = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().expect("4 bytes")) as usize;

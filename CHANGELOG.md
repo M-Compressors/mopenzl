@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- The `serde_roundtrip` and `serde_decode` fuzz oracles read this encoder's
+  own containers with the default framing limits rather than the narrow
+  hostile-input ones (128 resources, 4 KiB of metadata). A small block size
+  made more resources than that, and re-encoding at the default block size
+  merged blocks into a descriptor past 4 KiB, so valid containers were
+  rejected as `Limit("resource count")` and `Limit("metadata size")`.
+  ClusterFuzzLite found it on the seed corpus (`serde_roundtrip`, run
+  47838883027). The library itself is unchanged.
+
 ## [v0.2.10](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.10) - 2026-12-06
 
 ### Changes
