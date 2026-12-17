@@ -85,6 +85,38 @@ flowchart TD
     Run --> Result["require every selected test to report ok; timing summary"]
 ```
 
+## Scheduled ClusterFuzzLite
+
+`ci-cflite-cron.yml` runs three jobs in sequence, each on a fresh runner that
+builds the `.clusterfuzzlite/Dockerfile` image and the fuzzers again. Batch
+fuzzing shares 18000 s across all targets in parallel. Pruning merges each
+target's corpus one target at a time. Coverage reports on the pruned
+corpus. A failed job does not stop the next (`!cancelled()`).
+
+cifuzz gives each pruned target what is left of `fuzz-seconds` divided by the
+targets left, and fails the job when one merge overruns its share. The prune
+budget is 14400 s, at least 17 minutes per target for the 14 targets. A
+budget of 3600 s timed out on `serde_roundtrip`. The image installs `zip`
+for the seed corpora. Its `apt-get update` is retried five times, with pauses
+of 30 s growing to 120 s, because a mirror that is mid-sync fails the update
+for minutes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Image: each job
+    Image --> AptUpdate
+    AptUpdate --> AptUpdate: failed, attempt < 5 (sleep 30 s × attempt)
+    AptUpdate --> Failed: 5th attempt failed
+    AptUpdate --> Build: zip installed
+    Build --> Batch: batch job (18000 s, parallel)
+    Build --> Prune: prune job (14400 s, serial)
+    Build --> Coverage: coverage job (600 s)
+    Prune --> PruneTarget
+    PruneTarget --> PruneTarget: next target, share = remaining / targets left
+    PruneTarget --> Failed: merge overruns its share
+    PruneTarget --> [*]: all corpora uploaded
+```
+
 ## Coverage of the encoder and graph code
 
 The integration tests that compare against the C library (`tests/encode_*.rs`,

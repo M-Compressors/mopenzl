@@ -157,7 +157,7 @@ How the repository measures, tests and publishes itself.
 | [Compatibility](compatibility.md) | The C oracle and its shims per family, byte-identity and decode differential tests, and what each test file covers. |
 | [Fuzzing](fuzzing.md) | AFL targets, oracles, regression replay and the libFuzzer adapters. |
 | [Implementation comparison](benchmark-comparison.md) | Criterion and Silesia harness methodology (standard graphs and custom callbacks against C) and recorded results. |
-| [Continuous integration](ci.md) | Workflows, feature probes, AFL smoke runs, Miri and AddressSanitizer selection, coverage gate, hotpath reports and releases. |
+| [Continuous integration](ci.md) | Workflows, feature probes, AFL smoke runs, scheduled ClusterFuzzLite budgets and image retries, Miri and AddressSanitizer selection, coverage gate, hotpath reports and releases. |
 | [Documentation publishing](documentation.md) | Source staging, navigation, section pages, recipe execution, link validation and Pages deployment. |
 
 ## Known gaps (whole crate)

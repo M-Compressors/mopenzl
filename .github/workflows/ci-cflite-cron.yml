@@ -53,7 +53,13 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 3600
+          # Pruning runs the targets one at a time, and each merge may take
+          # the target's share of this budget (what is left, divided by the
+          # targets left) before it fails with "Merging new testcases timed
+          # out". 3600 s gave each of the 14 targets about 4-5 minutes, too
+          # little for serde_roundtrip (run 48621594905); 4 hours give each
+          # at least 17 minutes and leave room for the build and uploads.
+          fuzz-seconds: 14400
           mode: prune
           language: rust
 

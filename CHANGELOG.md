@@ -12,6 +12,10 @@
   rejected as `Limit("resource count")` and `Limit("metadata size")`.
   ClusterFuzzLite found it on the seed corpus (`serde_roundtrip`, run
   47838883027). The library itself is unchanged.
+- The scheduled ClusterFuzzLite run no longer fails when an Ubuntu mirror is
+  mid-sync: the fuzzing image retries `apt-get update` with growing pauses
+  (run 49824549311). Corpus pruning gets 14400 s instead of 3600 s, so a
+  slow merge (`serde_roundtrip`, run 48621594905) no longer times out.
 
 ## [v0.2.10](https://github.com/M-Compressors/mopenzl/releases/tag/v0.2.10) - 2026-12-06
 
